@@ -117,52 +117,21 @@ function createInstances(parts, limit, group) {
     });
 }
 
-export async function createForest(
-    geometry,
-    treePositions
-) {
+export async function createForest(geometry, treeData) {
+    if (!Array.isArray(treeData)) {
+        throw new Error(
+            'createForest requires shared tree data'
+        );
+    }
+
     const forest = new THREE.Group();
 
-    const positions = geometry.attributes.position;
-    const normals = geometry.attributes.normal;
-    const blend = geometry.attributes.terrainBlend;
-
-    const trees = [];
+    // Use the same trees as the distant vegetation
+    const trees = treeData;
     const models = [];
 
     const dummy = new THREE.Object3D();
     const matrix = new THREE.Matrix4();
-
-    let seed = 173;
-
-    function random() {
-        seed = (
-            Math.imul(seed, 1664525) + 1013904223
-        ) >>> 0;
-
-        return seed / 4294967296;
-    }
-
-    for (const index of treePositions) {
-        const x = positions.getX(index);
-        const y = positions.getY(index);
-        const z = positions.getZ(index);
-
-        if (y < 0.025) continue;
-        if (normals.getY(index) < 0.68) continue;
-        if (blend.getY(index) > 0.3) continue;
-        if (blend.getZ(index) > 0.15) continue;
-
-        trees.push({
-            x,
-            y,
-            z,
-            species: Math.floor(random() * species.length),
-            height: toWorld(12 + random() * 16),
-            rotation: random() * Math.PI * 2,
-            fern: random() < 0.65
-        });
-    }
 
     console.log('Loading detailed vegetation...');
 
