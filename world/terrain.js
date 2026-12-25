@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js';
 import { worldSize } from './scale.js';
+import { applyErosion } from './erosion.js';
+import { addCliffDetail } from './cliffs.js';
 
 export const size = worldSize;
 
@@ -244,7 +246,7 @@ export async function createTerrain() {
     }
 
     geometry.setIndex(indices);
-    geometry.computeVertexNormals();
+    applyErosion(geometry);
 
 
     // Work out which textures belong on each surface
@@ -333,11 +335,11 @@ export async function createTerrain() {
     }
 
     geometry.setAttribute(
-        'terrainBlend',
-        new THREE.BufferAttribute(blend, 4)
-    );
+    'terrainBlend',
+    new THREE.BufferAttribute(blend, 4)
+);
 
-    geometry.computeBoundingSphere();
+addCliffDetail(geometry);
 
 
     // Pass shoreline distances to the ocean

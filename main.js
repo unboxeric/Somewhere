@@ -9,6 +9,7 @@ import { createEffects } from './rendering/effects.js';
 import { createTerrain } from './world/terrain.js';
 import { createOcean } from './world/ocean.js';
 import { createVegetation } from './world/vegetation.js';
+import { createForest } from './world/forest.js';
 
 import {
     createDetailTexture,
@@ -21,7 +22,7 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(
     52,
     window.innerWidth / window.innerHeight,
-    0.05,
+    0.5,
     1400
 );
 
@@ -46,10 +47,11 @@ renderer.info.autoReset = false;
 // Camera controls
 const controls = new OrbitControls(camera, renderer.domElement);
 
+
 controls.enableDamping = true;
 controls.dampingFactor = 0.05;
 
-controls.minDistance = 6;
+controls.minDistance = 0.025;
 controls.maxDistance = 120;
 
 controls.maxPolarAngle = Math.PI * 0.46;
@@ -62,6 +64,18 @@ function setView(x, y, z, targetY, targetZ) {
     controls.target.set(1, targetY, targetZ);
 
     controls.update();
+    const cameraDistance = controls.getDistance();
+
+const near = THREE.MathUtils.clamp(
+    cameraDistance * 0.025,
+    0.001,
+    1.5
+);
+
+if (camera.near !== near) {
+    camera.near = near;
+    camera.updateProjectionMatrix();
+}
 }
 
 setView(36, 36, 43, 0, -1);
@@ -176,8 +190,11 @@ async function start() {
         geometry,
         treePositions
     );
+    const detailedForest = await createForest(geometry,treePositions);
+          scene.add(detailedForest.forest);
 
     scene.add(terrain, ocean, vegetation.trees);
+   
 
     lighting.refreshShadows();
 
@@ -186,7 +203,7 @@ async function start() {
     const effects = createEffects(renderer, scene, camera);
 
     let useEffects = true;
-    let bloom = true;
+    let bloom = false;
     let grading = true;
     let smoothing = true;
 
@@ -315,6 +332,7 @@ async function start() {
 
 
     // Game loop
+    let previousTerrainDetail = -1;
     renderer.setAnimationLoop((time) => {
         stats.begin();
 
@@ -327,6 +345,14 @@ async function start() {
         ocean.material.uniforms.time.value = seconds;
 
         vegetation.update(controls.getDistance());
+        detailedForest.update(camera);
+        terrain.geometry.userData.updateDetail(controls.getDistance());
+
+        const currentDetail = terrain.geometry.drawRange.start;
+
+         if (currentDetail !== previousTerrainDetail) {lighting.refreshShadows();
+
+          previousTerrainDetail = currentDetail;}
 
         renderer.info.reset();
 

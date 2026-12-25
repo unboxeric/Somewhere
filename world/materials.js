@@ -1,17 +1,17 @@
 import * as THREE from 'three';
+import { metresPerUnit } from './scale.js';
 
 const resolution = 512;
 const { lerp, clamp } = THREE.MathUtils;
 
 const loader = new THREE.TextureLoader();
 
-
-// Generate seamless surface detail for the ocean
 export function createDetailTexture() {
     const pixels = new Uint8Array(resolution * resolution * 4);
     const values = new Float32Array(resolution * resolution);
 
     const random = THREE.MathUtils.seededRandom;
+
     random(42);
 
     for (let size = 8; size <= resolution; size *= 2) {
@@ -82,8 +82,6 @@ export function createDetailTexture() {
     return texture;
 }
 
-
-// Load the three maps for each terrain material
 async function loadMaterial(name) {
     const folder = `/textures/${name}`;
 
@@ -95,18 +93,23 @@ async function loadMaterial(name) {
 
     diffuse.colorSpace = THREE.SRGBColorSpace;
 
+    normal.colorSpace = THREE.NoColorSpace;
+    arm.colorSpace = THREE.NoColorSpace;
+
     for (const texture of [diffuse, normal, arm]) {
         texture.wrapS = THREE.RepeatWrapping;
         texture.wrapT = THREE.RepeatWrapping;
 
         texture.anisotropy = 4;
+
+        texture.generateMipmaps = true;
+
         texture.minFilter = THREE.LinearMipmapLinearFilter;
         texture.magFilter = THREE.LinearFilter;
     }
 
     return { diffuse, normal, arm };
 }
-
 
 export async function createTerrainMaterial() {
     const [grass, rock, sand, forest] = await Promise.all([
@@ -138,15 +141,16 @@ export async function createTerrainMaterial() {
             };
         }
 
+        shader.uniforms.metresPerUnit = {
+            value: metresPerUnit
+        };
 
-        // Pass terrain information to the shader
         shader.vertexShader = `
             attribute vec4 terrainBlend;
 
             varying vec3 terrainPosition;
             varying vec3 terrainNormal;
             varying vec4 blend;
-
         ` + shader.vertexShader;
 
         shader.vertexShader = shader.vertexShader.replace(
@@ -159,7 +163,6 @@ export async function createTerrainMaterial() {
             blend = terrainBlend;
             `
         );
-
 
         shader.fragmentShader = `
             uniform sampler2D grassMap;
@@ -177,13 +180,17 @@ export async function createTerrainMaterial() {
             uniform sampler2D sandARM;
             uniform sampler2D forestARM;
 
+            uniform float metresPerUnit;
+
             varying vec3 terrainPosition;
             varying vec3 terrainNormal;
             varying vec4 blend;
 
-
-            // Prevent stretched textures on steep cliffs
-            vec3 triplanar(sampler2D tex, vec3 p, vec3 weights) {
+            vec3 triplanar(
+                sampler2D tex,
+                vec3 p,
+                vec3 weights
+            ) {
                 vec3 x = texture2D(tex, p.zy).rgb;
                 vec3 y = texture2D(tex, p.xz).rgb;
                 vec3 z = texture2D(tex, p.xy).rgb;
@@ -193,122 +200,365 @@ export async function createTerrainMaterial() {
                      + z * weights.z;
             }
 
-        ` + shader.fragmentShader;
+            vec3 rockNormals(
+                vec3 p,
+                vec3 weights
+            ) {
+                vec2 x = texture2D(
+                    rockNormal,
+                    p.zy
+                ).rg * 2.0 - 1.0;
 
+                vec2 y = texture2D(
+                    rockNormal,
+                    p.xz
+                ).rg * 2.0 - 1.0;
+
+                vec2 z = texture2D(
+                    rockNormal,
+                    p.xy
+                ).rg * 2.0 - 1.0;
+
+                return
+                    vec3(0.0, x.y, x.x) * weights.x +
+                    vec3(y.x, 0.0, y.y) * weights.y +
+                    vec3(z.x, z.y, 0.0) * weights.z;
+            }
+
+            float terrainHash(vec2 p) {
+                vec3 p3 = fract(
+                    vec3(p.xyx) * 0.1031
+                );
+
+                p3 += dot(p3, p3.yzx + 33.33);
+
+                return fract(
+                    (p3.x + p3.y) * p3.z
+                );
+            }
+
+            float terrainNoise(vec2 p) {
+                vec2 i = floor(p);
+                vec2 f = fract(p);
+
+                f = f * f * (3.0 - 2.0 * f);
+
+                float a = terrainHash(i);
+                float b = terrainHash(i + vec2(1.0, 0.0));
+                float c = terrainHash(i + vec2(0.0, 1.0));
+                float d = terrainHash(i + vec2(1.0, 1.0));
+
+                return mix(
+                    mix(a, b, f.x),
+                    mix(c, d, f.x),
+                    f.y
+                );
+            }
+
+        ` + shader.fragmentShader;
 
         shader.fragmentShader = shader.fragmentShader.replace(
             '#include <map_fragment>',
             `
             vec3 p = terrainPosition;
+            vec3 metres = p * metresPerUnit;
+
             vec3 surface = normalize(terrainNormal);
 
-            vec3 weights = pow(abs(surface), vec3(4.0));
+            float cameraDistance = length(vViewPosition);
+
+            float closeDetail =
+              1.0 - smoothstep(
+                   15.0,
+                   100.0,
+                   cameraDistance
+    );
+
+            vec3 weights = pow(
+                abs(surface),
+                vec3(5.0)
+            );
 
             weights /= max(
                 weights.x + weights.y + weights.z,
                 0.001
             );
 
-            vec4 mixAmount = max(blend, vec4(0.0));
-
-            mixAmount /= max(
-                dot(mixAmount, vec4(1.0)),
-                0.001
+            vec4 mixAmount = max(
+                blend,
+                vec4(0.0)
             );
 
+            if (dot(mixAmount, vec4(1.0)) < 0.001) {
+                mixAmount = vec4(1.0, 0.0, 0.0, 0.0);
+            }
 
-            // Texture scale
-            vec2 grassUV = p.xz * 2.5;
-            vec2 sandUV = p.xz * 3.0;
-            vec2 forestUV = p.xz * 2.0;
+            mixAmount /= dot(
+                mixAmount,
+                vec4(1.0)
+            );
 
-            vec3 rockUV = p * 1.4;
+            // Break up large areas of uniform colour
+            float broadNoise = terrainNoise(
+                metres.xz / 420.0
+            );
 
+            float mediumNoise = terrainNoise(
+                metres.xz / 115.0
+            );
 
-            // Blend the four surfaces
-            vec3 grass = texture2D(grassMap, grassUV).rgb;
-            vec3 sand = texture2D(sandMap, sandUV).rgb;
-            vec3 forest = texture2D(forestMap, forestUV).rgb;
+            float variation =
+                broadNoise * 0.65 +
+                mediumNoise * 0.35;
 
-            vec3 rock = triplanar(
+            // Expose more rock on steep mountain faces
+            float slope = 1.0 - clamp(
+                surface.y,
+                0.0,
+                1.0
+            );
+
+            float cliff = smoothstep(
+                0.28,
+                0.67,
+                slope + (mediumNoise - 0.5) * 0.12
+            );
+
+            cliff *= smoothstep(
+                0.12,
+                0.8,
+                p.y
+            );
+
+            mixAmount = mix(
+                mixAmount,
+                vec4(0.0, 1.0, 0.0, 0.0),
+                cliff * 0.85
+            );
+
+            // Large-scale surfaces
+            vec2 grassUV = metres.xz / 94.0;
+            vec2 sandUV = metres.xz / 78.0;
+            vec2 forestUV = metres.xz / 117.0;
+
+            vec3 rockUV = metres / 168.0;
+
+            // Close-up surfaces
+            vec2 grassFineUV = metres.xz / 4.0;
+            vec2 sandFineUV = metres.xz / 3.0;
+            vec2 forestFineUV = metres.xz / 5.0;
+
+            vec3 rockFineUV = metres / 8.0;
+
+            vec3 grassColour = texture2D(
+                grassMap,
+                grassUV
+            ).rgb;
+
+            vec3 sandColour = texture2D(
+                sandMap,
+                sandUV
+            ).rgb;
+
+            vec3 forestColour = texture2D(
+                forestMap,
+                forestUV
+            ).rgb;
+
+            vec3 rockColour = triplanar(
                 rockMap,
                 rockUV,
                 weights
             );
 
+            // Blend in the smaller surface details
+            grassColour = mix(
+                grassColour,
+                texture2D(grassMap, grassFineUV).rgb,
+                closeDetail * 0.72
+            );
+
+            sandColour = mix(
+                sandColour,
+                texture2D(sandMap, sandFineUV).rgb,
+                closeDetail * 0.78
+            );
+
+            forestColour = mix(
+                forestColour,
+                texture2D(forestMap, forestFineUV).rgb,
+                closeDetail * 0.72
+            );
+
+            rockColour = mix(
+                rockColour,
+                triplanar(rockMap, rockFineUV, weights),
+                closeDetail * 0.62
+            );
+
+            // Tropical vegetation
+            grassColour *= vec3(0.86, 1.03, 0.82);
+
+            grassColour *= mix(
+                0.82,
+                1.15,
+                variation
+            );
+
+            forestColour *= vec3(0.72, 0.88, 0.70);
+
+            forestColour *= mix(
+                0.78,
+                1.08,
+                mediumNoise
+            );
+
+            // Pale coral sand
+            sandColour *= vec3(1.18, 1.12, 1.01);
+
+            float wetSand =
+                1.0 - smoothstep(
+                    0.0,
+                    0.035,
+                    p.y
+                );
+
+            sandColour *= mix(
+                1.0,
+                0.68,
+                wetSand
+            );
+
+            // Weathered volcanic rock
+            float rockLuminance = dot(
+                rockColour,
+                vec3(0.2126, 0.7152, 0.0722)
+            );
+
+            rockColour = mix(
+                rockColour,
+                vec3(rockLuminance),
+                0.38
+            );
+
+            rockColour *= vec3(0.78, 0.79, 0.78);
+
+            float weathering = terrainNoise(
+                metres.xz / 65.0 +
+                metres.y * 0.002
+            );
+
+            rockColour *= mix(
+                0.74,
+                1.15,
+                weathering
+            );
+
             vec3 ground =
-                grass * mixAmount.x +
-                rock * mixAmount.y +
-                sand * mixAmount.z +
-                forest * mixAmount.w;
+                grassColour * mixAmount.x +
+                rockColour * mixAmount.y +
+                sandColour * mixAmount.z +
+                forestColour * mixAmount.w;
 
             diffuseColor.rgb *= ground;
 
-
-            // Surface roughness and occlusion
+            // Roughness and ambient occlusion
             vec3 arm =
-                texture2D(grassARM, grassUV).rgb * mixAmount.x +
-                triplanar(rockARM, rockUV, weights) * mixAmount.y +
-                texture2D(sandARM, sandUV).rgb * mixAmount.z +
-                texture2D(forestARM, forestUV).rgb * mixAmount.w;
+                texture2D(grassARM, grassUV).rgb
+                    * mixAmount.x +
 
-            float terrainAO = mix(1.0, arm.r, 0.65);
+                triplanar(rockARM, rockUV, weights)
+                    * mixAmount.y +
+
+                texture2D(sandARM, sandUV).rgb
+                    * mixAmount.z +
+
+                texture2D(forestARM, forestUV).rgb
+                    * mixAmount.w;
+
+            float terrainAO = mix(
+                1.0,
+                arm.r,
+                0.8
+            );
             `
         );
-
 
         shader.fragmentShader = shader.fragmentShader.replace(
             '#include <roughnessmap_fragment>',
             `
-            float roughnessFactor = clamp(arm.g, 0.35, 1.0);
+            float roughnessFactor = clamp(
+                arm.g,
+                0.42,
+                1.0
+            );
+
+            roughnessFactor = mix(
+                roughnessFactor,
+                0.35,
+                wetSand * mixAmount.z
+            );
             `
         );
-
 
         shader.fragmentShader = shader.fragmentShader.replace(
             '#include <normal_fragment_maps>',
             `
-            // Small surface details
-            vec3 grassN =
-                texture2D(grassNormal, grassUV).rgb * 2.0 - 1.0;
+            vec2 grassN = texture2D(
+                grassNormal,
+                grassFineUV
+            ).rg * 2.0 - 1.0;
 
-            vec3 sandN =
-                texture2D(sandNormal, sandUV).rgb * 2.0 - 1.0;
+            vec2 sandN = texture2D(
+                sandNormal,
+                sandFineUV
+            ).rg * 2.0 - 1.0;
 
-            vec3 forestN =
-                texture2D(forestNormal, forestUV).rgb * 2.0 - 1.0;
+            vec2 forestN = texture2D(
+                forestNormal,
+                forestFineUV
+            ).rg * 2.0 - 1.0;
 
+            vec3 broadRock = rockNormals(
+                rockUV,
+                weights
+            );
 
-            vec3 rockX =
-                texture2D(rockNormal, rockUV.zy).rgb * 2.0 - 1.0;
-
-            vec3 rockY =
-                texture2D(rockNormal, rockUV.xz).rgb * 2.0 - 1.0;
-
-            vec3 rockZ =
-                texture2D(rockNormal, rockUV.xy).rgb * 2.0 - 1.0;
-
+            vec3 fineRock = rockNormals(
+                rockFineUV,
+                weights
+            );
 
             vec3 rockDetail =
-                vec3(0.0, rockX.y, rockX.x) * weights.x +
-                vec3(rockY.x, 0.0, rockY.y) * weights.y +
-                vec3(rockZ.x, rockZ.y, 0.0) * weights.z;
+                broadRock * 0.65 +
+                fineRock * closeDetail * 0.85;
 
+            vec3 groundDetail =
+                vec3(grassN.x, 0.0, grassN.y)
+                    * mixAmount.x * 0.55 +
+
+                vec3(sandN.x, 0.0, sandN.y)
+                    * mixAmount.z * 0.38 +
+
+                vec3(forestN.x, 0.0, forestN.y)
+                    * mixAmount.w * 0.68;
 
             vec3 detail =
-                vec3(grassN.x, 0.0, grassN.y) * mixAmount.x +
-                rockDetail * mixAmount.y +
-                vec3(sandN.x, 0.0, sandN.y) * mixAmount.z +
-                vec3(forestN.x, 0.0, forestN.y) * mixAmount.w;
+                groundDetail * closeDetail +
+                rockDetail * mixAmount.y;
 
-            detail -= surface * dot(surface, detail);
+            detail -= surface * dot(
+                surface,
+                detail
+            );
 
             vec3 viewDetail = mat3(viewMatrix) * detail;
 
-            normal = normalize(normal + viewDetail * 0.65);
+            normal = normalize(
+                normal + viewDetail
+            );
             `
         );
-
 
         shader.fragmentShader = shader.fragmentShader.replace(
             '#include <aomap_fragment>',
@@ -318,7 +568,7 @@ export async function createTerrainMaterial() {
         );
     };
 
-    material.customProgramCacheKey = () => 'island-terrain-v1';
+    material.customProgramCacheKey = () => 'island-terrain-v2';
 
     return material;
 }
