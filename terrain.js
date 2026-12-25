@@ -1,28 +1,47 @@
 import * as THREE from 'three';
 
-export async function createTerrain() {
+async function loadImage(path) {
     const image = new Image();
-    image.src = '/terrain/heightmap.png';
+    image.src = path;
 
     await image.decode();
 
     const canvas = document.createElement('canvas');
-    const context = canvas.getContext('2d');
 
     canvas.width = image.width;
     canvas.height = image.height;
 
+    const context = canvas.getContext('2d');
+
     context.drawImage(image, 0, 0);
 
-    const pixels = context.getImageData(
-        0, 0,
-        canvas.width,
-        canvas.height
-    ).data;
+    return {
+        width: image.width,
+        height: image.height,
+        pixels: context.getImageData(
+            0, 0,
+            image.width,
+            image.height
+        ).data
+    };
+}
+
+export async function createTerrain() {
+    const [heightmap, landmask] = await Promise.all([
+        loadImage('/terrain/heightmap.png'),
+        loadImage('/terrain/landmask.png')
+    ]);
+
+    if (
+        heightmap.width !== landmask.width ||
+        heightmap.height !== landmask.height
+    ) {
+        throw new Error('Heightmap and land mask dimensions differ');
+    }
 
     const size = 80;
     const segments = 512;
-    const heightScale = 0.0070;
+    const heightScale = 0.007;
     const width = segments + 1;
 
     const geometry = new THREE.PlaneGeometry(
@@ -32,39 +51,54 @@ export async function createTerrain() {
     geometry.rotateX(-Math.PI / 2);
 
     const positions = geometry.attributes.position;
-    const heights = new Float32Array(positions.count);
 
-    // Read elevation data
+    const heights = new Float32Array(positions.count);
+    const land = new Uint8Array(positions.count);
+
+    // Read geographical data
     for (let i = 0; i < positions.count; i++) {
         const col = i % width;
         const row = Math.floor(i / width);
 
         const x = Math.round(
-            col / segments * (image.width - 1)
+            col / segments * (heightmap.width - 1)
         );
 
         const y = Math.round(
-            row / segments * (image.height - 1)
+            row / segments * (heightmap.height - 1)
         );
 
-        const index = (y * image.width + x) * 4;
+        const index = (y * heightmap.width + x) * 4;
 
-        const r = pixels[index];
-        const g = pixels[index + 1];
-        const b = pixels[index + 2];
+        const r = heightmap.pixels[index];
+        const g = heightmap.pixels[index + 1];
+        const b = heightmap.pixels[index + 2];
 
-        heights[i] = r * 256 + g + b / 256 - 32768;
+        const elevation = r * 256 + g + b / 256 - 32768;
+
+        const maskValue = landmask.pixels[index];
+        const alpha = landmask.pixels[index + 3];
+
+        const isLand = maskValue > 127 && alpha > 127;
+
+        land[i] = isLand ? 1 : 0;
+
+        if (isLand) {
+            heights[i] = Math.max(elevation, 2);
+        } else {
+            heights[i] = Math.min(elevation, -3);
+        }
     }
 
-    // Correct isolated elevation errors
-    const rawHeights = heights.slice();
-    let correctedPoints = 0;
+    // Repair isolated elevation errors on land
+    const originalHeights = heights.slice();
 
     for (let z = 2; z < segments - 1; z++) {
         for (let x = 2; x < segments - 1; x++) {
             const i = z * width + x;
 
-            if (rawHeights[i] >= -100) continue;
+            if (!land[i]) continue;
+            if (originalHeights[i] > 2) continue;
 
             const neighbours = [];
 
@@ -72,26 +106,29 @@ export async function createTerrain() {
                 for (let dx = -2; dx <= 2; dx++) {
                     if (dx === 0 && dz === 0) continue;
 
-                    const index = (z + dz) * width + (x + dx);
+                    const index = (z + dz) * width + x + dx;
 
-                    neighbours.push(rawHeights[index]);
+                    if (land[index]) {
+                        neighbours.push(originalHeights[index]);
+                    }
                 }
             }
 
-            neighbours.sort((a, b) => a - b);
+            if (neighbours.length >= 12) {
+                neighbours.sort((a, b) => a - b);
 
-            const median = (neighbours[11] + neighbours[12]) / 2;
+                const median = neighbours[
+                    Math.floor(neighbours.length / 2)
+                ];
 
-            if (median > 0 && rawHeights[i] < median - 100) {
-                heights[i] = median;
-                correctedPoints++;
+                if (median > 30) {
+                    heights[i] = median;
+                }
             }
         }
     }
 
-    console.log('Corrected terrain points:', correctedPoints);
-
-    // Smooth the terrain
+    // Smooth land without mixing it with the ocean
     for (let pass = 0; pass < 2; pass++) {
         const original = heights.slice();
 
@@ -99,83 +136,126 @@ export async function createTerrain() {
             for (let x = 1; x < segments; x++) {
                 const i = z * width + x;
 
-                const center = original[i] * 4;
+                if (!land[i]) continue;
 
-                const sides =
-                    original[i - 1] +
-                    original[i + 1] +
-                    original[i - width] +
-                    original[i + width];
+                let total = 0;
+                let weightSum = 0;
 
-                const corners =
-                    original[i - width - 1] +
-                    original[i - width + 1] +
-                    original[i + width - 1] +
-                    original[i + width + 1];
+                for (let dz = -1; dz <= 1; dz++) {
+                    for (let dx = -1; dx <= 1; dx++) {
+                        const index = (z + dz) * width + x + dx;
 
-                heights[i] = (
-                    center + sides * 2 + corners
-                ) / 16;
+                        if (!land[index]) continue;
+
+                        const weight =
+                            (dx === 0 ? 2 : 1) *
+                            (dz === 0 ? 2 : 1);
+
+                        total += original[index] * weight;
+                        weightSum += weight;
+                    }
+                }
+
+                heights[i] = total / weightSum;
             }
         }
     }
 
+    // Calculate distance from the coast
+    function calculateDistance(target) {
+        const distance = new Float32Array(positions.count);
+
+        for (let i = 0; i < distance.length; i++) {
+            distance[i] = land[i] === target ? 0 : 1000;
+        }
+
+        const diagonal = Math.SQRT2;
+
+        for (let z = 1; z < width - 1; z++) {
+            for (let x = 1; x < width - 1; x++) {
+                const i = z * width + x;
+
+                distance[i] = Math.min(
+                    distance[i],
+                    distance[i - 1] + 1,
+                    distance[i - width] + 1,
+                    distance[i - width - 1] + diagonal,
+                    distance[i - width + 1] + diagonal
+                );
+            }
+        }
+
+        for (let z = width - 2; z > 0; z--) {
+            for (let x = width - 2; x > 0; x--) {
+                const i = z * width + x;
+
+                distance[i] = Math.min(
+                    distance[i],
+                    distance[i + 1] + 1,
+                    distance[i + width] + 1,
+                    distance[i + width - 1] + diagonal,
+                    distance[i + width + 1] + diagonal
+                );
+            }
+        }
+
+        return distance;
+    }
+
+    const distanceToWater = calculateDistance(0);
+    const distanceToLand = calculateDistance(1);
+
+    const smoothstep = THREE.MathUtils.smoothstep;
+
+    // Shape beaches and underwater terrain
     for (let i = 0; i < positions.count; i++) {
+        if (land[i]) {
+            const distance = distanceToWater[i];
+
+            const coastalBlend = smoothstep(
+                distance, 0.5, 6
+            );
+
+            heights[i] = THREE.MathUtils.lerp(
+                1.5,
+                heights[i],
+                coastalBlend
+            );
+        } else {
+            const distance = distanceToLand[i];
+
+            const depth = smoothstep(
+                distance, 0, 30
+            );
+
+            heights[i] = THREE.MathUtils.lerp(
+                -2,
+                -65,
+                depth
+            );
+        }
+
         positions.setY(i, heights[i] * heightScale);
     }
 
     geometry.computeVertexNormals();
 
-    // Calculate shoreline distance
-    const shoreDistance = new Float32Array(positions.count);
-
-    for (let i = 0; i < heights.length; i++) {
-        shoreDistance[i] = heights[i] <= 0 ? 0 : 100;
-    }
-
-    const diagonal = Math.SQRT2;
-
-    for (let z = 1; z < width - 1; z++) {
-        for (let x = 1; x < width - 1; x++) {
-            const i = z * width + x;
-
-            shoreDistance[i] = Math.min(
-                shoreDistance[i],
-                shoreDistance[i - 1] + 1,
-                shoreDistance[i - width] + 1,
-                shoreDistance[i - width - 1] + diagonal,
-                shoreDistance[i - width + 1] + diagonal
-            );
-        }
-    }
-
-    for (let z = width - 2; z > 0; z--) {
-        for (let x = width - 2; x > 0; x--) {
-            const i = z * width + x;
-
-            shoreDistance[i] = Math.min(
-                shoreDistance[i],
-                shoreDistance[i + 1] + 1,
-                shoreDistance[i + width] + 1,
-                shoreDistance[i + width + 1] + diagonal,
-                shoreDistance[i + width - 1] + diagonal
-            );
-        }
-    }
-
-    // Terrain colours
     const normals = geometry.attributes.normal;
-    const colors = new Float32Array(positions.count * 3);
 
-    const sand = new THREE.Color(0xe8d5a5);
+    const colors = new Float32Array(
+        positions.count * 3
+    );
+
+    const sand = new THREE.Color(0xeddbaf);
     const grass = new THREE.Color(0x829e55);
     const forest = new THREE.Color(0x426f40);
     const jungle = new THREE.Color(0x28543a);
     const rock = new THREE.Color(0x77736a);
+    const seabed = new THREE.Color(0xc8bd91);
 
     const color = new THREE.Color();
-    const smoothstep = THREE.MathUtils.smoothstep;
 
+    // Surface colours
     for (let i = 0; i < positions.count; i++) {
         const elevation = heights[i];
         const slope = 1 - normals.getY(i);
@@ -189,42 +269,44 @@ export async function createTerrain() {
             Math.sin(x * 3.7 + z * 2.1) * 0.15 +
             Math.cos(z * 5.3 - x * 2.7) * 0.1;
 
-        color.copy(grass);
+        if (!land[i]) {
+            color.copy(seabed);
+        } else {
+            color.copy(grass);
 
-        const forestAmount = smoothstep(
-            elevation + variation * 45,
-            10,
-            150
-        );
+            const forestAmount = smoothstep(
+                elevation + variation * 45,
+                10,
+                150
+            );
 
-        color.lerp(forest, forestAmount);
+            color.lerp(forest, forestAmount);
 
-        const jungleAmount = smoothstep(
-            elevation + variation * 35,
-            130,
-            400
-        );
+            const jungleAmount = smoothstep(
+                elevation + variation * 35,
+                130,
+                400
+            );
 
-        color.lerp(jungle, jungleAmount);
+            color.lerp(jungle, jungleAmount);
 
-        const rockAmount = smoothstep(
-            slope + variation * 0.05,
-            0.12,
-            0.46
-        );
+            const rockAmount = smoothstep(
+                slope + variation * 0.05,
+                0.12,
+                0.46
+            );
 
-        color.lerp(rock, rockAmount);
+            color.lerp(rock, rockAmount);
 
-        const beachAmount =
-            (1 - smoothstep(shoreDistance[i], 1, 4)) *
-            (1 - smoothstep(elevation, 3, 15)) *
-            (1 - smoothstep(slope, 0.08, 0.25));
+            const beachAmount =
+                (1 - smoothstep(distanceToWater[i], 1, 4)) *
+                (1 - smoothstep(elevation, 3, 18)) *
+                (1 - smoothstep(slope, 0.08, 0.25));
 
-        color.lerp(sand, beachAmount);
+            color.lerp(sand, beachAmount);
 
-        const brightness = 1 + variation * 0.16;
-
-        color.multiplyScalar(brightness);
+            color.multiplyScalar(1 + variation * 0.16);
+        }
 
         color.toArray(colors, i * 3);
     }
@@ -245,6 +327,10 @@ export async function createTerrain() {
 
     terrain.castShadow = true;
     terrain.receiveShadow = true;
+
+    console.log('Geographical terrain loaded');
+    console.log('Heightmap resolution:', heightmap.width);
+    console.log('Land mask resolution:', landmask.width);
 
     return terrain;
 }
