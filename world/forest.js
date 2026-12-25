@@ -1,327 +1,301 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { toWorld } from './scale.js';
+import { createFoliageMaterial, foliage, tintTree } from './foliage.js';
+import { species } from './treeData.js';
 
-const loader = new GLTFLoader();
-
-const species = [
-    'island_tree_01',
-    'island_tree_02',
-    'island_tree_03'
-];
+const models = new GLTFLoader();
+const textures = new THREE.TextureLoader();
 
 const levels = [
-    {
-        name: 'high',
-        distance: toWorld(35),
-        limit: 5
-    },
-    {
-        name: 'medium',
-        distance: toWorld(100),
-        limit: 16
-    },
-    {
-        name: 'low',
-        distance: toWorld(250),
-        limit: 45
-    }
+    { name: 'near', distance: toWorld(26), limit: 7 },
+    { name: 'middle', distance: toWorld(88), limit: 70 }
 ];
 
-async function loadModel(name, quality) {
-    const path =
-        `/models/vegetation/${name}/optimized/${quality}.glb`;
+const fernDistance = toWorld(55);
+const fernLimit = 260;
 
-    const gltf = await loader.loadAsync(path);
 
-    const model = gltf.scene;
+async function loadTexture(name, color) {
+    const texture = await textures.loadAsync(`/models/trees/${name}.webp`);
 
-    model.updateMatrixWorld(true);
+    texture.flipY = false;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    texture.anisotropy = 4;
 
-    const bounds = new THREE.Box3().setFromObject(model);
+    if (color) texture.colorSpace = THREE.SRGBColorSpace;
 
-    const size = bounds.getSize(new THREE.Vector3());
-    const centre = bounds.getCenter(new THREE.Vector3());
-
-    const scale = 1 / Math.max(size.y, 0.0001);
-
-    const normalize = new THREE.Matrix4()
-        .makeScale(scale, scale, scale)
-        .multiply(
-            new THREE.Matrix4().makeTranslation(
-                -centre.x,
-                -bounds.min.y,
-                -centre.z
-            )
-        );
-
-    const parts = [];
-
-    model.traverse((child) => {
-        if (!child.isMesh) return;
-
-        const material = child.material.clone();
-
-        if (
-            material.transparent ||
-            material.alphaMap ||
-            material.alphaTest > 0
-        ) {
-            material.transparent = false;
-            material.alphaTest = 0.45;
-            material.depthWrite = true;
-            material.side = THREE.DoubleSide;
-        }
-
-        const transform = new THREE.Matrix4()
-            .multiplyMatrices(
-                normalize,
-                child.matrixWorld
-            );
-
-        parts.push({
-            geometry: child.geometry,
-            material,
-            transform
-        });
-    });
-
-    return parts;
+    return texture;
 }
 
-function createInstances(parts, limit, group) {
+
+async function createMaterials() {
+    const names = [
+        'leaves', 'leaves_normal',
+        'branches', 'branches_normal',
+        'trunk_1', 'trunk_1_normal',
+        'trunk_2', 'trunk_2_normal',
+        'trunk_3', 'trunk_3_normal'
+    ];
+
+    const loaded = await Promise.all(
+        names.map((name) => loadTexture(name, !name.endsWith('normal')))
+    );
+
+    const maps = Object.fromEntries(
+        names.map((name, i) => [name, loaded[i]])
+    );
+
+    const wood = (name, sway = 1) => createFoliageMaterial({
+        map: maps[name],
+        normalMap: maps[`${name}_normal`],
+        side: THREE.DoubleSide,
+        sway
+    });
+
+    const branches = wood('branches');
+
+    const leaves = createFoliageMaterial({
+        map: maps.leaves,
+        alphaTest: 0.38,
+        leaves: true
+    });
+
+    const trees = [1, 2, 3].map((number) => ({
+        trunk: wood(`trunk_${number}`),
+        branches,
+        leaves
+    }));
+
+    const palm = {
+        trunk: wood('branches', 0.35),
+        leaves: createFoliageMaterial({ leaves: true, sway: 0.35 })
+    };
+
+    const fern = {
+        leaves: createFoliageMaterial({ leaves: true, sway: 2 })
+    };
+
+    return { kinds: [...trees, palm], fern };
+}
+
+
+async function createInstances(file, materials, limit, group) {
+    const gltf = await models.loadAsync(`/models/trees/${file}.glb`);
+    const parts = [];
+
+    gltf.scene.traverse((child) => {
+        if (child.isMesh) parts.push(child);
+    });
+
     return parts.map((part) => {
         const mesh = new THREE.InstancedMesh(
             part.geometry,
-            part.material,
+            materials[part.name],
             limit
         );
 
+        mesh.name = `${file} ${part.name}`;
         mesh.count = 0;
+        mesh.visible = false;
 
-        mesh.castShadow = false;
+        mesh.castShadow = true;
         mesh.receiveShadow = true;
-
-        mesh.instanceMatrix.setUsage(
-            THREE.DynamicDrawUsage
-        );
-
         mesh.frustumCulled = false;
 
-        group.add(mesh);
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
-        return {
-            mesh,
-            transform: part.transform
-        };
-    });
-}
+        mesh.setColorAt(0, new THREE.Color(1, 1, 1));
+        mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
 
-export async function createForest(geometry, treeData) {
-    if (!Array.isArray(treeData)) {
-        throw new Error(
-            'createForest requires shared tree data'
-        );
-    }
-
-    const forest = new THREE.Group();
-
-    // Use the same trees as the distant vegetation
-    const trees = treeData;
-    const models = [];
-
-    const dummy = new THREE.Object3D();
-    const matrix = new THREE.Matrix4();
-
-    console.log('Loading detailed vegetation...');
-
-    for (const name of species) {
-        const variants = [];
-
-        for (const level of levels) {
-            const parts = await loadModel(
-                name,
-                level.name
-            );
-
-            variants.push(
-                createInstances(
-                    parts,
-                    level.limit,
-                    forest
-                )
-            );
-        }
-
-        models.push(variants);
-    }
-
-    const fernModel = await loadModel(
-        'fern_02',
-        'medium'
-    );
-
-    const ferns = createInstances(
-        fernModel,
-        80,
-        forest
-    );
-
-    const previousPosition = new THREE.Vector3(
-        Infinity,
-        Infinity,
-        Infinity
-    );
-
-    function place(instances, index, tree, height) {
-        dummy.position.set(
-            tree.x,
-            tree.y - height * 0.025,
-            tree.z
-        );
-
-        dummy.rotation.set(
-            0,
-            tree.rotation,
-            0
-        );
-
-        dummy.scale.setScalar(height);
-
-        dummy.updateMatrix();
-
-        for (const part of instances) {
-            matrix.multiplyMatrices(
-                dummy.matrix,
-                part.transform
-            );
-
-            part.mesh.setMatrixAt(index, matrix);
-        }
-    }
-
-    function finish(instances, count) {
-        for (const part of instances) {
-            part.mesh.count = count;
-            part.mesh.visible = count > 0;
-
-            if (count > 0) {
-                part.mesh.instanceMatrix.needsUpdate = true;
-            }
-        }
-    }
-
-    function update(camera) {
-        if (
-            camera.position.distanceToSquared(
-                previousPosition
-            ) < 0.0004
-        ) {
-            return;
-        }
-
-        previousPosition.copy(camera.position);
-
-        const nearby = [];
-
-        const maximum = levels[2].distance;
-        const maximumSquared = maximum * maximum;
-
-        for (const tree of trees) {
-            const dx = camera.position.x - tree.x;
-            const dy = camera.position.y - tree.y;
-            const dz = camera.position.z - tree.z;
-
-            const distanceSquared =
-                dx * dx + dy * dy + dz * dz;
-
-            if (distanceSquared > maximumSquared) {
-                continue;
-            }
-
-            nearby.push({
-                tree,
-                distance: Math.sqrt(distanceSquared)
+        if (mesh.material.alphaTest > 0) {
+            mesh.customDepthMaterial = new THREE.MeshDepthMaterial({
+                map: mesh.material.map,
+                alphaTest: 0.38,
+                side: THREE.DoubleSide
             });
         }
 
-        nearby.sort(
-            (a, b) => a.distance - b.distance
-        );
+        group.add(mesh);
 
-        const counts = species.map(
-            () => [0, 0, 0]
-        );
+        return mesh;
+    });
+}
+
+
+export async function createForest(treeData, impostors) {
+    const forest = new THREE.Group();
+
+    forest.name = 'Detailed trees';
+
+    const { kinds, fern } = await createMaterials();
+
+    const trees = await Promise.all(
+        species.map((kind, i) => Promise.all(
+            levels.map((level) => createInstances(
+                `${kind.name}_${level.name}`,
+                kinds[i],
+                level.limit,
+                forest
+            ))
+        ))
+    );
+
+    const ferns = await createInstances(
+        'fern', fern, fernLimit, forest
+    );
+
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+
+    const previous = new THREE.Vector3(Infinity, Infinity, Infinity);
+
+    let drawn = new Set();
+    let version = 0;
+
+    function place(meshes, index, x, y, z, turn, scale) {
+        dummy.position.set(x, y, z);
+        dummy.rotation.set(0, turn, 0);
+        dummy.scale.setScalar(scale);
+        dummy.updateMatrix();
+
+        for (const mesh of meshes) {
+            mesh.setMatrixAt(index, dummy.matrix);
+            mesh.setColorAt(index, color);
+        }
+    }
+
+    function finish(meshes, count) {
+        for (const mesh of meshes) {
+            mesh.count = count;
+            mesh.visible = count > 0;
+
+            if (!count) continue;
+
+            mesh.instanceMatrix.needsUpdate = true;
+            mesh.instanceColor.needsUpdate = true;
+        }
+    }
+
+    function findNearby(camera) {
+        const { x, y, z } = camera.position;
+        const reach = levels.at(-1).distance;
+        const nearby = [];
+
+        for (const mesh of impostors.meshes) {
+            const away = mesh.geometry.boundingBox
+                .distanceToPoint(camera.position);
+
+            if (away > reach) continue;
+
+            for (const tree of mesh.userData.trees) {
+                const distance = Math.hypot(
+                    x - tree.x, y - tree.y, z - tree.z
+                );
+
+                if (distance < reach) nearby.push({ tree, distance });
+            }
+        }
+
+        return nearby.sort((a, b) => a.distance - b.distance);
+    }
+
+    function update(camera) {
+        if (camera.position.distanceTo(previous) < toWorld(1)) return;
+
+        previous.copy(camera.position);
+
+        const counts = species.map(() => levels.map(() => 0));
+        const next = new Set();
 
         let fernCount = 0;
 
-        for (const entry of nearby) {
-            const tree = entry.tree;
-            const distance = entry.distance;
+        for (const { tree, distance } of findNearby(camera)) {
+            let level = levels.findIndex(
+                (option) => distance < option.distance
+            );
 
-            let level = 2;
-
-            if (distance < levels[0].distance) {
-                level = 0;
-            } else if (distance < levels[1].distance) {
-                level = 1;
-            }
-
-            const type = tree.species;
+            const count = counts[tree.species];
 
             while (
                 level < levels.length &&
-                counts[type][level] >= levels[level].limit
+                count[level] >= levels[level].limit
             ) {
                 level++;
             }
 
-            if (level >= levels.length) continue;
+            if (level < levels.length) {
+                tintTree(tree, color);
 
-            const index = counts[type][level];
+                place(
+                    trees[tree.species][level],
+                    count[level]++,
+                    tree.x,
+                    tree.y - tree.height * 0.012,
+                    tree.z,
+                    tree.rotation,
+                    tree.scale
+                );
 
-            place(
-                models[type][level],
-                index,
-                tree,
-                tree.height
-            );
+                next.add(tree.id);
+            }
 
-            counts[type][level]++;
+            if (!tree.fern || distance > fernDistance) continue;
 
-            if (
-                tree.fern &&
-                distance < toWorld(65) &&
-                fernCount < 80
-            ) {
+            for (let i = 0; i < 3 && fernCount < fernLimit; i++) {
+                color.setScalar(tree.brightness);
+
+                const angle = tree.rotation * 3 + i * 2.2;
+                const reach = toWorld(1 + (tree.warmth * 5 + i * 1.7) % 3);
+
                 place(
                     ferns,
-                    fernCount,
-                    tree,
-                    toWorld(1.4)
-                );
-
-                fernCount++;
-            }
-        }
-
-        for (let i = 0; i < species.length; i++) {
-            for (let j = 0; j < levels.length; j++) {
-                finish(
-                    models[i][j],
-                    counts[i][j]
+                    fernCount++,
+                    tree.x + Math.cos(angle) * reach,
+                    tree.y - toWorld(0.12),
+                    tree.z + Math.sin(angle) * reach,
+                    angle,
+                    toWorld(0.7 + (tree.warmth * 7 + i * 0.6) % 1)
                 );
             }
         }
+
+        trees.forEach((variants, i) => {
+            variants.forEach((meshes, j) => finish(meshes, counts[i][j]));
+        });
 
         finish(ferns, fernCount);
+
+        for (const id of drawn) {
+            if (!next.has(id)) impostors.setClose(id, false);
+        }
+
+        for (const id of next) {
+            if (!drawn.has(id)) impostors.setClose(id, true);
+        }
+
+        drawn = next;
+        version++;
     }
 
-    console.log('Detailed vegetation loaded');
-    console.log('Available tree locations:', trees.length);
+    function setVisible(visible) {
+        forest.visible = visible;
+
+        for (const id of drawn) impostors.setClose(id, visible);
+    }
+
+    function setTime(seconds) {
+        foliage.time.value = seconds;
+    }
 
     return {
         forest,
-        update
+        update,
+        setVisible,
+        setTime,
+
+        get drawn() { return drawn.size; },
+        get version() { return version; }
     };
 }

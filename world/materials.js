@@ -268,11 +268,11 @@ export async function createTerrainMaterial() {
             float cameraDistance = length(vViewPosition);
 
             float closeDetail =
-              1.0 - smoothstep(
-                   15.0,
-                   100.0,
-                   cameraDistance
-    );
+                1.0 - smoothstep(
+                    15.0,
+                    100.0,
+                    cameraDistance
+                );
 
             vec3 weights = pow(
                 abs(surface),
@@ -454,6 +454,46 @@ export async function createTerrainMaterial() {
                 weathering
             );
 
+            // From far away, low plants turn the soil green
+            float distantGreen = smoothstep(
+                0.1,
+                0.9,
+                cameraDistance
+            );
+
+            vec3 lowPlants = mix(
+                vec3(0.032, 0.058, 0.014),
+                vec3(0.075, 0.105, 0.026),
+                mediumNoise
+            );
+
+            grassColour = mix(
+                grassColour,
+                lowPlants * 1.25,
+                distantGreen * 0.72
+            );
+
+            forestColour = mix(
+                forestColour,
+                lowPlants * 0.8,
+                distantGreen * 0.8
+            );
+
+            // Grass and leaves up close
+            float nearGreen = 1.0 - distantGreen;
+
+            grassColour *= mix(
+                vec3(1.0),
+                vec3(0.42, 0.56, 0.26),
+                nearGreen
+            );
+
+            forestColour *= mix(
+                vec3(1.0),
+                vec3(0.72, 0.8, 0.5),
+                nearGreen
+            );
+
             vec3 ground =
                 grassColour * mixAmount.x +
                 rockColour * mixAmount.y +
@@ -462,7 +502,8 @@ export async function createTerrainMaterial() {
 
             diffuseColor.rgb *= ground;
 
-            // Roughness and ambient occlusion
+            // Roughness and ambient occlusion. Grass, sand and forest
+            // share one picture, because a surface can only use 16.
             vec3 arm =
                 texture2D(grassARM, grassUV).rgb
                     * mixAmount.x +
@@ -470,10 +511,10 @@ export async function createTerrainMaterial() {
                 triplanar(rockARM, rockUV, weights)
                     * mixAmount.y +
 
-                texture2D(sandARM, sandUV).rgb
+                texture2D(grassARM, sandUV).rgb
                     * mixAmount.z +
 
-                texture2D(forestARM, forestUV).rgb
+                texture2D(grassARM, forestUV).rgb
                     * mixAmount.w;
 
             float terrainAO = mix(
@@ -568,7 +609,7 @@ export async function createTerrainMaterial() {
         );
     };
 
-    material.customProgramCacheKey = () => 'island-terrain-v2';
+    material.customProgramCacheKey = () => 'island-terrain-v3';
 
     return material;
 }

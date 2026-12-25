@@ -10,7 +10,6 @@ export function createSky(scene, renderer) {
     const uniforms = sky.material.uniforms;
 
 
-    // Tropical afternoon
     const elevation = 38;
     const azimuth = 135;
 
@@ -25,7 +24,6 @@ export function createSky(scene, renderer) {
     uniforms.sunPosition.value.copy(sunPosition);
 
 
-    // Atmosphere
     uniforms.rayleigh.value = 1.2;
     uniforms.mieCoefficient.value = 0.003;
     uniforms.mieDirectionalG.value = 0.82;
@@ -36,7 +34,6 @@ export function createSky(scene, renderer) {
     uniforms.sunSize.value = 1;
 
 
-    // Clouds
     uniforms.cloudCoverage.value = 0.35;
     uniforms.cloudDensity.value = 0.45;
     uniforms.cloudElevation.value = 0.55;
@@ -44,12 +41,14 @@ export function createSky(scene, renderer) {
     uniforms.cloudSpeed.value = 0.00002;
 
 
-    // Capture the sky for indirect lighting
     const skyScene = new THREE.Scene();
 
     skyScene.add(sky);
 
     const generator = new THREE.PMREMGenerator(renderer);
+
+
+    uniforms.showSunDisc.value = 0;
 
     const environmentMap = generator.fromScene(
         skyScene,
@@ -63,6 +62,8 @@ export function createSky(scene, renderer) {
     scene.environmentIntensity = 0.35;
 
     generator.dispose();
+
+    uniforms.showSunDisc.value = 1;
 
     scene.add(sky);
 

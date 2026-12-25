@@ -1,15 +1,19 @@
 import * as THREE from 'three';
 import { size } from './terrain.js';
+import { metresPerUnit } from './scale.js';
 
 export function createOcean(waterDistance, detail, sunPosition) {
     const geometry = new THREE.PlaneGeometry(
-    1500,
-    1500,
-    128,
-    128
-);
+        1500,
+        1500,
+        128,
+        128
+    );
 
     const material = new THREE.ShaderMaterial({
+        // The shallow part lets the sand show through
+        transparent: true,
+
         uniforms: {
             coast: { value: waterDistance },
             grain: { value: detail },
@@ -17,7 +21,8 @@ export function createOcean(waterDistance, detail, sunPosition) {
             time: { value: 0 },
             islandSize: { value: size },
             gridSize: { value: waterDistance.image.width },
-            reflectionStrength: { value: 0.00 }
+            reflectionStrength: { value: 0.00 },
+            metres: { value: metresPerUnit }
         },
 
         vertexShader: `
@@ -44,11 +49,25 @@ export function createOcean(waterDistance, detail, sunPosition) {
             uniform float islandSize;
             uniform float gridSize;
             uniform float reflectionStrength;
+            uniform float metres;
 
             varying vec3 world;
 
             float waterNoise(vec2 uv) {
                 return texture2D(grain, uv).r - 0.78;
+            }
+
+            // Small waves you can see from the beach. Far away, the
+            // texture's mipmaps smooth them out without flickering.
+            vec2 ripples(vec2 uv, float width) {
+                float e = 1.0 / 256.0;
+
+                return vec2(
+                    waterNoise(uv + vec2(e, 0.0)) -
+                    waterNoise(uv - vec2(e, 0.0)),
+                    waterNoise(uv + vec2(0.0, e)) -
+                    waterNoise(uv - vec2(0.0, e))
+                ) * width;
             }
 
             void main() {
@@ -272,6 +291,44 @@ export function createOcean(waterDistance, detail, sunPosition) {
                         * waveStrength
                 ));
 
+                // Waves measured in metres, for the beach view
+
+                vec2 m = p * metres;
+
+                float closeWater = 1.0 - smoothstep(
+                    1.5,
+                    9.0,
+                    cameraDistance
+                );
+
+                float shoreMetres = distanceToLand * metres;
+
+                float calm = mix(
+                    0.35,
+                    1.0,
+                    smoothstep(5.0, 90.0, shoreMetres)
+                );
+
+                vec2 smallWaves =
+                    ripples(m / 85.0 + time * vec2(0.013, 0.006), 0.95) +
+                    ripples(
+                        vec2(m.x * 0.8 - m.y * 0.6, m.x * 0.6 + m.y * 0.8)
+                            / 31.0 - time * vec2(0.017, 0.022),
+                        0.55
+                    );
+
+                normal = normalize(normal + vec3(
+                    smallWaves.x,
+                    0.0,
+                    smallWaves.y
+                ) * closeWater * calm);
+
+                // Light bends in the waves and moves over the sand
+                float glow = waterNoise(m / 41.0 + smallWaves * 0.12
+                    + time * 0.01);
+
+                water *= 1.0 + closeWater * shallow * glow * 0.9;
+
                 // Sky reflection
 
                 float facing = clamp(
@@ -368,6 +425,12 @@ export function createOcean(waterDistance, detail, sunPosition) {
                     broadHighlight
                 ) * reflectionStrength;
 
+                // Sun sparkles on the small waves
+                float sparkle = pow(alignment, 420.0) * 5.0
+                    + pow(alignment, 60.0) * 0.16;
+
+                water += sunlight * min(sparkle, 4.0) * closeWater;
+
                 // Shoreline foam
 
                 float foamNoise = waterNoise(
@@ -401,6 +464,37 @@ export function createOcean(waterDistance, detail, sunPosition) {
                     0.83
                 );
 
+                // Waves roll up the beach and leave thin lines of foam
+                float rolling = fract(
+                    shoreMetres / 13.0 + time * 0.085 +
+                    waterNoise(m / 260.0) * 1.6
+                );
+
+                float lace = smoothstep(
+                    -0.12,
+                    0.2,
+                    waterNoise(m / 19.0 + smallWaves * 0.05)
+                );
+
+                float surf =
+                    smoothstep(0.72, 0.97, rolling) *
+                    (1.0 - smoothstep(0.97, 1.0, rolling)) *
+                    (1.0 - smoothstep(9.0, 34.0, shoreMetres));
+
+                float edge = 1.0 - smoothstep(
+                    0.5,
+                    4.0 + sin(time * 0.53) * 1.5,
+                    shoreMetres
+                );
+
+                float beach = clamp(
+                    (surf * 0.95 + edge * 0.7) * lace,
+                    0.0,
+                    0.85
+                );
+
+                foam = mix(foam, beach, closeWater);
+
                 water = mix(
                     water,
                     foamColour,
@@ -410,20 +504,28 @@ export function createOcean(waterDistance, detail, sunPosition) {
                 // Ocean horizon
 
                 float haze = smoothstep(
-                    100.0,
-                    420.0,
+                    40.0,
+                    430.0,
                     cameraDistance
                 );
 
+                haze = pow(haze, 0.8);
+
                 water = mix(
                     water,
-                    vec3(0.43, 0.61, 0.73),
+                    vec3(0.74, 0.84, 0.9),
                     haze
+                );
+
+                float clear = mix(
+                    1.0,
+                    smoothstep(-2.0, 9.0, shoreMetres),
+                    closeWater
                 );
 
                 gl_FragColor = vec4(
                     max(water, vec3(0.0)),
-                    1.0
+                    max(max(clear, foam), fresnel)
                 );
 
                 #include <tonemapping_fragment>

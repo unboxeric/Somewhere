@@ -2,135 +2,56 @@ import * as THREE from 'three';
 import { worldSize } from './scale.js';
 
 
-export function createCanopy(vegetation, material) {
+export function createCanopy(treeData, material) {
     const resolution = 2048;
 
-    const canvas = document.createElement('canvas');
+    const cover = new Float32Array(resolution * resolution);
 
-    canvas.width = resolution;
-    canvas.height = resolution;
-
-    const ctx = canvas.getContext('2d');
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, resolution, resolution);
-
-    const matrix = new THREE.Matrix4();
-
-    const position = new THREE.Vector3();
-    const rotation = new THREE.Quaternion();
-    const scale = new THREE.Vector3();
-
-    const pixelsPerUnit = resolution / worldSize;
-
-    let invalidTrees = 0;
-    let validTrees = 0;
-
-
-    // Draw soft shadows beneath the trees
-    function drawCanopy(x, z, width, height) {
-        if (
-            !Number.isFinite(x) ||
-            !Number.isFinite(z) ||
-            !Number.isFinite(width) ||
-            !Number.isFinite(height) ||
-            width <= 0 ||
-            height <= 0
-        ) {
-            invalidTrees++;
-            return;
-        }
-
-        const px = (x / worldSize + 0.5) * resolution;
-        const py = (z / worldSize + 0.5) * resolution;
+    // Darken the ground under every tree
+    for (const tree of treeData) {
+        const px = (tree.x / worldSize + 0.5) * resolution;
+        const py = (tree.z / worldSize + 0.5) * resolution;
 
         const radius = Math.max(
-            1.5,
-            width * pixelsPerUnit * 0.85
+            1.1,
+            tree.width / worldSize * resolution * 0.75
         );
 
-        const strength = THREE.MathUtils.clamp(
-            height * 2.8,
-            0.12,
-            0.38
-        );
+        const x0 = Math.max(0, Math.floor(px - radius));
+        const x1 = Math.min(resolution - 1, Math.ceil(px + radius));
+        const y0 = Math.max(0, Math.floor(py - radius));
+        const y1 = Math.min(resolution - 1, Math.ceil(py + radius));
 
-        if (
-            !Number.isFinite(px) ||
-            !Number.isFinite(py) ||
-            !Number.isFinite(radius) ||
-            !Number.isFinite(strength)
-        ) {
-            invalidTrees++;
-            return;
+        const strength = tree.name === 'palm' ? 0.28 : 0.62;
+
+        for (let y = y0; y <= y1; y++) {
+            for (let x = x0; x <= x1; x++) {
+                const away =
+                    Math.hypot(x + 0.5 - px, y + 0.5 - py) / radius;
+
+                if (away >= 1) continue;
+
+                const i = y * resolution + x;
+
+                // Overlapping crowns get darker, butblack never fully 
+                cover[i] +=
+                    (1 - cover[i]) * strength * (1 - away * away);
+            }
         }
-
-        const gradient = ctx.createRadialGradient(
-            px,
-            py,
-            0,
-            px,
-            py,
-            radius
-        );
-
-        gradient.addColorStop(
-            0,
-            `rgba(0, 0, 0, ${strength})`
-        );
-
-        gradient.addColorStop(
-            0.45,
-            `rgba(0, 0, 0, ${strength * 0.72})`
-        );
-
-        gradient.addColorStop(
-            1,
-            'rgba(0, 0, 0, 0)'
-        );
-
-        ctx.fillStyle = gradient;
-
-        ctx.fillRect(
-            px - radius,
-            py - radius,
-            radius * 2,
-            radius * 2
-        );
-
-        validTrees++;
     }
 
+    const pixels = new Uint8Array(cover.length);
 
-    // Read each tree's position and size
-    vegetation.traverse((mesh) => {
-        if (!mesh.isInstancedMesh) return;
+    for (let i = 0; i < cover.length; i++) {
+        pixels[i] = 255 * (1 - cover[i]);
+    }
 
-        const total = Math.min(
-            mesh.userData.total ?? mesh.count,
-            mesh.instanceMatrix.count
-        );
-
-        for (let i = 0; i < total; i++) {
-            mesh.getMatrixAt(i, matrix);
-
-            matrix.decompose(
-                position,
-                rotation,
-                scale
-            );
-
-            drawCanopy(
-                position.x,
-                position.z,
-                scale.x,
-                scale.y
-            );
-        }
-    });
-
-
-    const texture = new THREE.CanvasTexture(canvas);
+    const texture = new THREE.DataTexture(
+        pixels,
+        resolution,
+        resolution,
+        THREE.RedFormat
+    );
 
     texture.flipY = false;
     texture.colorSpace = THREE.NoColorSpace;
@@ -152,8 +73,6 @@ export function createCanopy(vegetation, material) {
         value: 0.85
     };
 
-
-    // Blend the canopy shadows into the terrain
     material.onBeforeCompile = function (shader, renderer) {
         originalShader.call(this, shader, renderer);
 
@@ -209,7 +128,7 @@ export function createCanopy(vegetation, material) {
 
 
     material.customProgramCacheKey = () =>
-        'island-terrain-canopy-v2';
+        'island-terrain-canopy-v3';
 
     material.needsUpdate = true;
 
@@ -228,11 +147,7 @@ export function createCanopy(vegetation, material) {
     }
 
 
-    console.log(`Canopy generated for ${validTrees} trees`);
-
-    if (invalidTrees > 0) {
-        console.warn(`Skipped ${invalidTrees} invalid trees`);
-    }
+    console.log(`Canopy generated for ${treeData.length} trees`);
 
 
     return {

@@ -8,8 +8,10 @@ import { createEffects } from './rendering/effects.js';
 
 import { createTerrain } from './world/terrain.js';
 import { createOcean } from './world/ocean.js';
-import { createVegetation } from './world/vegetation.js';
+import { createGround } from './world/ground.js';
+import { createImpostors } from './world/impostors.js';
 import { createForest } from './world/forest.js';
+import { createGrass } from './world/grass.js';
 import { createCanopy } from './world/canopy.js';
 import { createExploration } from './world/exploration.js';
 import { createTreeData } from './world/treeData.js';
@@ -47,7 +49,6 @@ renderer.setSize(
 
 renderer.info.autoReset = false;
 
-// Camera controls
 
 const controls = new OrbitControls(
     camera,
@@ -140,7 +141,6 @@ function measurePerformance(time) {
     benchmark = null;
 }
 
-// Load the world
 
 async function start() {
     message.textContent = 'Creating sky and lighting...';
@@ -162,11 +162,9 @@ async function start() {
 
     const {
         geometry,
-        waterDistance,
-        treePositions
+        waterDistance
     } = island;
 
-    // Terrain
 
     const terrain = new THREE.Mesh(
         geometry,
@@ -175,8 +173,6 @@ async function start() {
 
     terrain.castShadow = true;
     terrain.receiveShadow = true;
-
-    // Ocean
 
     message.textContent = 'Creating ocean...';
 
@@ -188,44 +184,40 @@ async function start() {
         sky.sunPosition
     );
 
-    // Shared vegetation data
-
     message.textContent = 'Generating vegetation...';
 
-    const treeData = createTreeData(
-        geometry,
-        treePositions
-    );
+    const ground = createGround(geometry);
+    const treeData = createTreeData(ground);
 
-    const vegetation = createVegetation(
-        geometry,
-        treeData
-    );
+    const impostors = await createImpostors(treeData);
 
     const canopy = createCanopy(
-        vegetation.trees,
+        treeData,
         material
     );
 
-    // Detailed trees and ferns
+    // Detailed trees
 
     message.textContent = 'Loading forest models...';
 
     const detailedForest = await createForest(
-        geometry,
-        treeData
+        treeData,
+        impostors
     );
+
+    const grass = createGrass(ground);
 
     scene.add(
         terrain,
+        grass.mesh,
         ocean,
-        vegetation.trees,
+        impostors.group,
         detailedForest.forest
     );
 
     lighting.refreshShadows();
 
-    // Exploration camera
+     // Exploration Camera
 
     const exploration = createExploration(
         camera,
@@ -236,7 +228,7 @@ async function start() {
 
     let previousTime = performance.now();
 
-    // Graphics settings
+    // Graphics Settings
 
     const effects = createEffects(
         renderer,
@@ -279,7 +271,7 @@ async function start() {
 
     window.addEventListener('resize', resize);
 
-    // Developer controls
+    // Dev Controlls
 
     window.addEventListener('keydown', (event) => {
         if (
@@ -328,13 +320,14 @@ async function start() {
                 break;
 
             case 'KeyT':
-                vegetation.trees.visible =
-                    !vegetation.trees.visible;
+                impostors.group.visible =
+                    !impostors.group.visible;
                 break;
 
             case 'KeyY':
-                detailedForest.forest.visible =
-                    !detailedForest.forest.visible;
+                detailedForest.setVisible(
+                    !detailedForest.forest.visible
+                );
                 break;
 
             case 'KeyH':
@@ -406,14 +399,14 @@ async function start() {
 
     console.table({
         'Tree records': treeData.length,
-        'Vegetation instances': vegetation.trees.count,
         'Terrain vertices': geometry.attributes.position.count,
         'Terrain triangles': geometry.drawRange.count / 3
     });
 
     let previousTerrainDetail = -1;
+    let previousForest = -1;
 
-    // Game loop
+    // Game Loop
 
     renderer.setAnimationLoop((time) => {
         stats.begin();
@@ -431,7 +424,7 @@ async function start() {
             controls.update();
         }
 
-        // Adjust depth precision
+        // Adjust Depth
 
         const cameraDistance = exploration.active
             ? 0.1
@@ -458,13 +451,21 @@ async function start() {
 
         // Vegetation
 
-        vegetation.update(cameraDistance);
+        impostors.update(camera);
+        grass.update(camera);
+        detailedForest.setTime(seconds);
 
         if (detailedForest.forest.visible) {
             detailedForest.update(camera);
         }
 
-        // Terrain detail
+        if (detailedForest.version !== previousForest) {
+            lighting.followCamera(camera.position);
+
+            previousForest = detailedForest.version;
+        }
+
+        // Terrain
 
         terrain.geometry.userData.updateDetail(
             cameraDistance
