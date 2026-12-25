@@ -34,6 +34,7 @@ export async function createTerrain() {
     const positions = geometry.attributes.position;
     const heights = new Float32Array(positions.count);
 
+    // Read elevation data
     for (let i = 0; i < positions.count; i++) {
         const col = i % width;
         const row = Math.floor(i / width);
@@ -52,63 +53,45 @@ export async function createTerrain() {
         const g = pixels[index + 1];
         const b = pixels[index + 2];
 
-        const elevation = r * 256 + g + b / 256 - 32768;
-
-        heights[i] = elevation;
+        heights[i] = r * 256 + g + b / 256 - 32768;
     }
 
-    // Remove isolated elevation errors
+    // Correct isolated elevation errors
+    const rawHeights = heights.slice();
+    let correctedPoints = 0;
 
-const rawHeights = heights.slice();
-let correctedPoints = 0;
+    for (let z = 2; z < segments - 1; z++) {
+        for (let x = 2; x < segments - 1; x++) {
+            const i = z * width + x;
 
-for (let z = 2; z < segments - 1; z++) {
-    for (let x = 2; x < segments - 1; x++) {
-        const i = z * width + x;
+            if (rawHeights[i] >= -100) continue;
 
-        if (rawHeights[i] >= -100) continue;
+            const neighbours = [];
 
-        const neighbours = [];
+            for (let dz = -2; dz <= 2; dz++) {
+                for (let dx = -2; dx <= 2; dx++) {
+                    if (dx === 0 && dz === 0) continue;
 
-        for (let dz = -2; dz <= 2; dz++) {
-            for (let dx = -2; dx <= 2; dx++) {
-                if (dx === 0 && dz === 0) continue;
+                    const index = (z + dz) * width + (x + dx);
 
-                const index = (z + dz) * width + (x + dx);
+                    neighbours.push(rawHeights[index]);
+                }
+            }
 
-                neighbours.push(rawHeights[index]);
+            neighbours.sort((a, b) => a - b);
+
+            const median = (neighbours[11] + neighbours[12]) / 2;
+
+            if (median > 0 && rawHeights[i] < median - 100) {
+                heights[i] = median;
+                correctedPoints++;
             }
         }
-
-        neighbours.sort((a, b) => a - b);
-
-        const median = (neighbours[11] + neighbours[12]) / 2;
-
-        if (median > 0 && rawHeights[i] < median - 100) {
-            heights[i] = median;
-            correctedPoints++;
-        }
-    }
-}
-
-console.log('Corrected terrain points:', correctedPoints);
-    let lowest = Infinity;
-    let highest = -Infinity;
-    let deepPoints = 0;
-
-    for (const height of heights) {
-        lowest = Math.min(lowest, height);
-        highest = Math.max(highest, height);
-
-        if (height < -3000) {
-            deepPoints++;
-        }
     }
 
-    console.log('Lowest elevation:', lowest);
-    console.log('Highest elevation:', highest);
-    console.log('Points below -3000m:', deepPoints);
+    console.log('Corrected terrain points:', correctedPoints);
 
+    // Smooth the terrain
     for (let pass = 0; pass < 2; pass++) {
         const original = heights.slice();
 
@@ -143,49 +126,119 @@ console.log('Corrected terrain points:', correctedPoints);
 
     geometry.computeVertexNormals();
 
-    const normals = geometry.attributes.normal;
-    const colors = [];
+    // Calculate shoreline distance
+    const shoreDistance = new Float32Array(positions.count);
 
-    const sand = new THREE.Color(0xead6a5);
-    const grass = new THREE.Color(0x91b96a);
-    const forest = new THREE.Color(0x477d49);
-    const mountain = new THREE.Color(0x365f3c);
-    const rock = new THREE.Color(0x89847b);
+    for (let i = 0; i < heights.length; i++) {
+        shoreDistance[i] = heights[i] <= 0 ? 0 : 100;
+    }
+
+    const diagonal = Math.SQRT2;
+
+    for (let z = 1; z < width - 1; z++) {
+        for (let x = 1; x < width - 1; x++) {
+            const i = z * width + x;
+
+            shoreDistance[i] = Math.min(
+                shoreDistance[i],
+                shoreDistance[i - 1] + 1,
+                shoreDistance[i - width] + 1,
+                shoreDistance[i - width - 1] + diagonal,
+                shoreDistance[i - width + 1] + diagonal
+            );
+        }
+    }
+
+    for (let z = width - 2; z > 0; z--) {
+        for (let x = width - 2; x > 0; x--) {
+            const i = z * width + x;
+
+            shoreDistance[i] = Math.min(
+                shoreDistance[i],
+                shoreDistance[i + 1] + 1,
+                shoreDistance[i + width] + 1,
+                shoreDistance[i + width + 1] + diagonal,
+                shoreDistance[i + width - 1] + diagonal
+            );
+        }
+    }
+
+    // Terrain colours
+    const normals = geometry.attributes.normal;
+    const colors = new Float32Array(positions.count * 3);
+
+    const sand = new THREE.Color(0xe8d5a5);
+    const grass = new THREE.Color(0x829e55);
+    const forest = new THREE.Color(0x426f40);
+    const jungle = new THREE.Color(0x28543a);
+    const rock = new THREE.Color(0x77736a);
+
+    const color = new THREE.Color();
+    const smoothstep = THREE.MathUtils.smoothstep;
 
     for (let i = 0; i < positions.count; i++) {
         const elevation = heights[i];
         const slope = 1 - normals.getY(i);
 
-        const color = new THREE.Color();
+        const x = positions.getX(i);
+        const z = positions.getZ(i);
 
-        if (elevation < 10) {
-            color.copy(sand);
-        } else if (elevation < 120) {
-            color.copy(grass);
-        } else if (elevation < 350) {
-            color.copy(forest);
-        } else {
-            color.copy(mountain);
-        }
+        const variation =
+            Math.sin(x * 0.9 + Math.sin(z * 0.7)) * 0.35 +
+            Math.cos(z * 1.3 + x * 0.5) * 0.25 +
+            Math.sin(x * 3.7 + z * 2.1) * 0.15 +
+            Math.cos(z * 5.3 - x * 2.7) * 0.1;
 
-        const rockAmount = THREE.MathUtils.smoothstep(
-            slope, 0.15, 0.55
+        color.copy(grass);
+
+        const forestAmount = smoothstep(
+            elevation + variation * 45,
+            10,
+            150
+        );
+
+        color.lerp(forest, forestAmount);
+
+        const jungleAmount = smoothstep(
+            elevation + variation * 35,
+            130,
+            400
+        );
+
+        color.lerp(jungle, jungleAmount);
+
+        const rockAmount = smoothstep(
+            slope + variation * 0.05,
+            0.12,
+            0.46
         );
 
         color.lerp(rock, rockAmount);
 
-        colors.push(color.r, color.g, color.b);
+        const beachAmount =
+            (1 - smoothstep(shoreDistance[i], 1, 4)) *
+            (1 - smoothstep(elevation, 3, 15)) *
+            (1 - smoothstep(slope, 0.08, 0.25));
+
+        color.lerp(sand, beachAmount);
+
+        const brightness = 1 + variation * 0.16;
+
+        color.multiplyScalar(brightness);
+
+        color.toArray(colors, i * 3);
     }
 
     geometry.setAttribute(
         'color',
-        new THREE.Float32BufferAttribute(colors, 3)
+        new THREE.BufferAttribute(colors, 3)
     );
 
     const material = new THREE.MeshStandardMaterial({
         vertexColors: true,
         flatShading: false,
-        roughness: 1
+        roughness: 1,
+        metalness: 0
     });
 
     const terrain = new THREE.Mesh(geometry, material);
