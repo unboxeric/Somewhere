@@ -10,6 +10,8 @@ import { createTerrain } from './world/terrain.js';
 import { createOcean } from './world/ocean.js';
 import { createVegetation } from './world/vegetation.js';
 import { createForest } from './world/forest.js';
+import { createExploration } from './world/exploration.js';
+import { createCanopy } from './world/canopy.js';
 
 import {
     createDetailTexture,
@@ -189,11 +191,26 @@ async function start() {
     const vegetation = createVegetation(
         geometry,
         treePositions
+
     );
+
+    const canopy = createCanopy(
+    vegetation.trees,
+    material
+    );
+
     const detailedForest = await createForest(geometry,treePositions);
           scene.add(detailedForest.forest);
 
     scene.add(terrain, ocean, vegetation.trees);
+    const exploration = createExploration(
+    camera,
+    controls,
+    renderer,
+    terrain
+    );
+
+let previousTime = performance.now();
    
 
     lighting.refreshShadows();
@@ -231,6 +248,7 @@ async function start() {
 
 
     // Temporary controls for graphics testing
+    let canopyEnabled = true;
     window.addEventListener('keydown', (event) => {
         if (
             event.repeat ||
@@ -302,6 +320,14 @@ async function start() {
                 message.hidden = true;
                 return;
 
+            case 'KeyH':
+                canopyEnabled = !canopyEnabled;
+                canopy.setStrength(
+                canopyEnabled ? 0.85 : 0
+                     );
+
+            break;
+
             default:
                 return;
         }
@@ -336,7 +362,35 @@ async function start() {
     renderer.setAnimationLoop((time) => {
         stats.begin();
 
-        controls.update();
+        const delta = Math.max(
+    0,
+    (time - previousTime) / 1000
+);
+
+previousTime = time;
+
+if (exploration.active) {
+    exploration.update(delta);
+} else {
+    controls.update();
+}
+
+const cameraDistance = exploration.active
+    ? 0.1
+    : controls.getDistance();
+
+const near = exploration.active
+    ? 0.001
+    : THREE.MathUtils.clamp(
+        cameraDistance * 0.025,
+        0.001,
+        1.5
+    );
+
+if (camera.near !== near) {
+    camera.near = near;
+    camera.updateProjectionMatrix();
+}
 
         const seconds = time / 1000;
 
@@ -344,9 +398,12 @@ async function start() {
 
         ocean.material.uniforms.time.value = seconds;
 
-        vegetation.update(controls.getDistance());
-        detailedForest.update(camera);
-        terrain.geometry.userData.updateDetail(controls.getDistance());
+       vegetation.update(cameraDistance);
+detailedForest.update(camera);
+
+terrain.geometry.userData.updateDetail(
+    cameraDistance
+);
 
         const currentDetail = terrain.geometry.drawRange.start;
 
