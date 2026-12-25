@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js';
+import { worldSize } from './scale.js';
 
-export const size = 80;
+export const size = worldSize;
 
 const segments = 768;
 const width = segments + 1;
@@ -12,7 +13,7 @@ const noise = new ImprovedNoise();
 const { lerp, smoothstep } = THREE.MathUtils;
 
 
-// Read the pixels from a terrain image
+// Read elevation and coastline images
 async function loadImage(path) {
     const image = new Image();
 
@@ -20,10 +21,12 @@ async function loadImage(path) {
     await image.decode();
 
     const canvas = document.createElement('canvas');
+
     canvas.width = image.width;
     canvas.height = image.height;
 
     const ctx = canvas.getContext('2d');
+
     ctx.drawImage(image, 0, 0);
 
     return {
@@ -34,7 +37,7 @@ async function loadImage(path) {
 }
 
 
-// Find how far each point is from land or water
+// Find the distance to the nearest land or water
 function getDistances(land, target) {
     const distances = new Float32Array(count);
 
@@ -56,11 +59,17 @@ function getDistances(land, target) {
             let distance = distances[i];
 
             if (left) {
-                distance = Math.min(distance, distances[i - dir] + 1);
+                distance = Math.min(
+                    distance,
+                    distances[i - dir] + 1
+                );
             }
 
             if (k >= width) {
-                distance = Math.min(distance, distances[i - row] + 1);
+                distance = Math.min(
+                    distance,
+                    distances[i - row] + 1
+                );
 
                 if (left) {
                     distance = Math.min(
@@ -85,7 +94,7 @@ function getDistances(land, target) {
 }
 
 
-// Smooth out bad elevation readings
+// Smooth out incorrect elevation readings
 function smoothHeight(i, heights, land) {
     const neighbours = [];
 
@@ -124,8 +133,10 @@ export async function createTerrain() {
         loadImage('/terrain/landmask.png')
     ]);
 
-    if (heightmap.width !== mask.width ||
-        heightmap.height !== mask.height) {
+    if (
+        heightmap.width !== mask.width ||
+        heightmap.height !== mask.height
+    ) {
         throw new Error('Terrain image sizes do not match');
     }
 
@@ -133,13 +144,18 @@ export async function createTerrain() {
     const heights = new Float32Array(count);
 
 
-    // Get the real elevation of each point
+    // Decode the real elevation data
     for (let i = 0; i < count; i++) {
         const col = i % width;
         const row = Math.floor(i / width);
 
-        const x = Math.round(col / segments * (heightmap.width - 1));
-        const y = Math.round(row / segments * (heightmap.height - 1));
+        const x = Math.round(
+            col / segments * (heightmap.width - 1)
+        );
+
+        const y = Math.round(
+            row / segments * (heightmap.height - 1)
+        );
 
         const index = (y * heightmap.width + x) * 4;
 
@@ -159,8 +175,8 @@ export async function createTerrain() {
         heights[i] = Math.max(elevation, 2);
     }
 
-    if (!land.includes(1)) {
-        throw new Error('No land found in landmask.png');
+    if (!land.includes(1) || !land.includes(0)) {
+        throw new Error('Check the landmask image');
     }
 
     const toWater = getDistances(land, 0);
@@ -169,7 +185,10 @@ export async function createTerrain() {
     const shore = new Uint8Array(count);
 
     const geometry = new THREE.PlaneGeometry(
-        size, size, segments, segments
+        size,
+        size,
+        segments,
+        segments
     );
 
     geometry.rotateX(-Math.PI / 2);
@@ -178,7 +197,7 @@ export async function createTerrain() {
     const indices = [];
 
 
-    // Shape the mountains and beaches
+    // Build the mountains and beaches
     for (let i = 0; i < count; i++) {
         const x = positions.getX(i);
         const z = positions.getZ(i);
@@ -194,9 +213,14 @@ export async function createTerrain() {
                 noise.noise(x * 1.8, z * 1.8, 7) +
                 noise.noise(x * 4, z * 4, 8) * 0.4;
 
-            const detail = ridge * 0.115 * smoothstep(elevation, 12, 155);
+            const detail =
+                ridge * 0.115 * smoothstep(elevation, 12, 155);
 
-            const peak = Math.max(0.032, elevation * heightScale + detail);
+            const peak = Math.max(
+                0.032,
+                elevation * heightScale + detail
+            );
+
             const coast = smoothstep(toWater[i], 0.6, 3.5);
 
             height = lerp(0.017, peak, coast);
@@ -204,9 +228,11 @@ export async function createTerrain() {
 
         positions.setY(i, height);
 
-        if (i % width === segments || i >= count - width) continue;
+        if (i % width === segments || i >= count - width) {
+            continue;
+        }
 
-        // Skip triangles hidden under the ocean
+        // Skip geometry underneath the ocean
         const a = i;
         const b = i + width;
         const c = b + 1;
@@ -221,19 +247,20 @@ export async function createTerrain() {
     geometry.computeVertexNormals();
 
 
-    // Terrain colours
-    const sand = new THREE.Color(0xf3dfb4);
-    const grass = new THREE.Color(0x77934a);
-    const forest = new THREE.Color(0x215335);
-    const rock = new THREE.Color(0x746858);
-
-    const color = new THREE.Color();
-    const colors = new Float32Array(count * 3);
-
+    // Work out which textures belong on each surface
     const normals = geometry.attributes.normal;
+    const blend = new Float32Array(count * 4);
+
     const treePositions = [];
 
     for (let i = 0; i < count; i++) {
+        const index = i * 4;
+
+        if (!land[i]) {
+            blend[index + 2] = 1;
+            continue;
+        }
+
         const x = positions.getX(i);
         const z = positions.getZ(i);
         const height = positions.getY(i);
@@ -244,38 +271,90 @@ export async function createTerrain() {
             noise.noise(x * 0.75, z * 0.75, 21) +
             noise.noise(x * 3, z * 3, 31) * 0.5;
 
-        const cliff = smoothstep(slope + variation * 0.12, 0.17, 0.48);
-        const woods = smoothstep(height + variation * 0.35, -0.15, 0.58);
-        const beach = 1 - smoothstep(toWater[i] + variation, 0.95, 2.6);
+        const density = noise.noise(
+            x * 0.45,
+            z * 0.45,
+            12
+        );
 
-        color.copy(grass);
-        color.lerp(forest, woods);
-        color.lerp(rock, cliff);
-        color.lerp(sand, beach);
 
-        color.multiplyScalar(1 + variation * 0.32);
-        color.toArray(colors, i * 3);
+        // Sand near the shoreline
+        const beach =
+            1 - smoothstep(toWater[i] + variation, 0.9, 3.2);
 
-        // Keep trees away from beaches and steep cliffs
-        if (land[i] && toWater[i] > 2 && cliff < 0.45 && variation > -0.35) {
+        const sand =
+            beach *
+            (1 - smoothstep(height, 0.04, 0.18)) *
+            (1 - smoothstep(slope, 0.12, 0.35));
+
+
+        // Exposed rock on steep slopes
+        const cliff = smoothstep(
+            slope + variation * 0.1,
+            0.12,
+            0.42
+        );
+
+        const summit = smoothstep(height, 2.4, 4.2);
+
+        const rock =
+            Math.max(cliff, summit * 0.65) * (1 - sand);
+
+
+        // Forest floor and open grassland
+        const forestDensity = smoothstep(
+            density + variation * 0.25,
+            -0.35,
+            0.35
+        );
+
+        const available = Math.max(0, 1 - sand - rock);
+
+        const forest = available * forestDensity;
+        const grass = available - forest;
+
+
+        blend[index] = grass;
+        blend[index + 1] = rock;
+        blend[index + 2] = sand;
+        blend[index + 3] = forest;
+
+
+        // Keep trees away from beaches and exposed cliffs
+        if (
+            toWater[i] > 2 &&
+            rock < 0.45 &&
+            sand < 0.25 &&
+            variation > -0.35 &&
+            density > -0.35
+        ) {
             treePositions.push(i);
         }
     }
 
     geometry.setAttribute(
-        'color',
-        new THREE.BufferAttribute(colors, 3)
+        'terrainBlend',
+        new THREE.BufferAttribute(blend, 4)
     );
 
+    geometry.computeBoundingSphere();
 
-    // The ocean uses this to find shallow water
+
+    // Pass shoreline distances to the ocean
     const waterDistance = new THREE.DataTexture(
-        shore, width, width, THREE.RedFormat
+        shore,
+        width,
+        width,
+        THREE.RedFormat
     );
 
     waterDistance.minFilter = THREE.LinearFilter;
     waterDistance.magFilter = THREE.LinearFilter;
     waterDistance.needsUpdate = true;
 
-    return { geometry, waterDistance, treePositions };
+    return {
+        geometry,
+        waterDistance,
+        treePositions
+    };
 }
