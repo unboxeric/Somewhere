@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { worldSize } from './scale.js';
 
+
 export function createCanopy(vegetation, material) {
     const resolution = 2048;
 
@@ -22,8 +23,24 @@ export function createCanopy(vegetation, material) {
 
     const pixelsPerUnit = resolution / worldSize;
 
-    // Build a soft shadow underneath each tree
+    let invalidTrees = 0;
+    let validTrees = 0;
+
+
+    // Draw soft shadows beneath the trees
     function drawCanopy(x, z, width, height) {
+        if (
+            !Number.isFinite(x) ||
+            !Number.isFinite(z) ||
+            !Number.isFinite(width) ||
+            !Number.isFinite(height) ||
+            width <= 0 ||
+            height <= 0
+        ) {
+            invalidTrees++;
+            return;
+        }
+
         const px = (x / worldSize + 0.5) * resolution;
         const py = (z / worldSize + 0.5) * resolution;
 
@@ -37,6 +54,16 @@ export function createCanopy(vegetation, material) {
             0.12,
             0.38
         );
+
+        if (
+            !Number.isFinite(px) ||
+            !Number.isFinite(py) ||
+            !Number.isFinite(radius) ||
+            !Number.isFinite(strength)
+        ) {
+            invalidTrees++;
+            return;
+        }
 
         const gradient = ctx.createRadialGradient(
             px,
@@ -70,12 +97,19 @@ export function createCanopy(vegetation, material) {
             radius * 2,
             radius * 2
         );
+
+        validTrees++;
     }
 
+
+    // Read each tree's position and size
     vegetation.traverse((mesh) => {
         if (!mesh.isInstancedMesh) return;
 
-        const total = mesh.userData.total ?? mesh.count;
+        const total = Math.min(
+            mesh.userData.total ?? mesh.count,
+            mesh.instanceMatrix.count
+        );
 
         for (let i = 0; i < total; i++) {
             mesh.getMatrixAt(i, matrix);
@@ -95,6 +129,7 @@ export function createCanopy(vegetation, material) {
         }
     });
 
+
     const texture = new THREE.CanvasTexture(canvas);
 
     texture.flipY = false;
@@ -110,12 +145,15 @@ export function createCanopy(vegetation, material) {
 
     texture.needsUpdate = true;
 
+
     const originalShader = material.onBeforeCompile;
 
     const canopyStrength = {
         value: 0.85
     };
 
+
+    // Blend the canopy shadows into the terrain
     material.onBeforeCompile = function (shader, renderer) {
         originalShader.call(this, shader, renderer);
 
@@ -169,10 +207,12 @@ export function createCanopy(vegetation, material) {
         );
     };
 
+
     material.customProgramCacheKey = () =>
-        'island-terrain-canopy-v1';
+        'island-terrain-canopy-v2';
 
     material.needsUpdate = true;
+
 
     function setStrength(value) {
         canopyStrength.value = THREE.MathUtils.clamp(
@@ -182,11 +222,18 @@ export function createCanopy(vegetation, material) {
         );
     }
 
+
     function dispose() {
         texture.dispose();
     }
 
-    console.log('Forest canopy map generated');
+
+    console.log(`Canopy generated for ${validTrees} trees`);
+
+    if (invalidTrees > 0) {
+        console.warn(`Skipped ${invalidTrees} invalid trees`);
+    }
+
 
     return {
         texture,

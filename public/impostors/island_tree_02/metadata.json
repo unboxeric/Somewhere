@@ -1,0 +1,95 @@
+{
+    "name": "island_tree_02",
+    "resolution": 512,
+    "width": 4.207745552062988,
+    "depth": 4.07069730758667,
+    "height": 3.4066057205200195,
+    "orthoScale": 7.1122026443481445,
+    "views": [
+        {
+            "file": "view_0_0.png",
+            "angle": 0,
+            "elevation": 0
+        },
+        {
+            "file": "view_0_1.png",
+            "angle": 45,
+            "elevation": 0
+        },
+        {
+            "file": "view_0_2.png",
+            "angle": 90,
+            "elevation": 0
+        },
+        {
+            "file": "view_0_3.png",
+            "angle": 135,
+            "elevation": 0
+        },
+        {
+            "file": "view_0_4.png",
+            "angle": 180,
+            "elevation": 0
+        },
+        {
+            "file": "view_0_5.png",
+            "angle": 225,
+            "elevation": 0
+        },
+        {
+            "file": "view_0_6.png",
+            "angle": 270,
+            "elevation": 0
+        },
+        {
+            "file": "view_0_7.png",
+            "angle": 315,
+            "elevation": 0
+        },
+        {
+            "file": "view_45_0.png",
+            "angle": 0,
+            "elevation": 45
+        },
+        {
+            "file": "view_45_1.png",
+            "angle": 45,
+            "elevation": 45
+        },
+        {
+            "file": "view_45_2.png",
+            "angle": 90,
+            "elevation": 45
+        },
+        {
+            "file": "view_45_3.png",
+            "angle": 135,
+            "elevation": 45
+        },
+        {
+            "file": "view_45_4.png",
+            "angle": 180,
+            "elevation": 45
+        },
+        {
+            "file": "view_45_5.png",
+            "angle": 225,
+            "elevation": 45
+        },
+        {
+            "file": "view_45_6.png",
+            "angle": 270,
+            "elevation": 45
+        },
+        {
+            "file": "view_45_7.png",
+            "angle": 315,
+            "elevation": 45
+        },
+        {
+            "file": "top.png",
+            "angle": 0,
+            "elevation": 90
+        }
+    ]
+}

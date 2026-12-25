@@ -10,14 +10,14 @@ import { createTerrain } from './world/terrain.js';
 import { createOcean } from './world/ocean.js';
 import { createVegetation } from './world/vegetation.js';
 import { createForest } from './world/forest.js';
-import { createExploration } from './world/exploration.js';
 import { createCanopy } from './world/canopy.js';
+import { createExploration } from './world/exploration.js';
+import { createTreeData } from './world/treeData.js';
 
 import {
     createDetailTexture,
     createTerrainMaterial
 } from './world/materials.js';
-
 
 const scene = new THREE.Scene();
 
@@ -27,7 +27,6 @@ const camera = new THREE.PerspectiveCamera(
     0.5,
     1400
 );
-
 
 const renderer = new THREE.WebGLRenderer({
     canvas: document.querySelector('#game'),
@@ -41,14 +40,19 @@ renderer.setPixelRatio(
     Math.min(window.devicePixelRatio, pixelRatio)
 );
 
-renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setSize(
+    window.innerWidth,
+    window.innerHeight
+);
 
 renderer.info.autoReset = false;
 
-
 // Camera controls
-const controls = new OrbitControls(camera, renderer.domElement);
 
+const controls = new OrbitControls(
+    camera,
+    renderer.domElement
+);
 
 controls.enableDamping = true;
 controls.dampingFactor = 0.05;
@@ -59,38 +63,26 @@ controls.maxDistance = 120;
 controls.maxPolarAngle = Math.PI * 0.46;
 controls.screenSpacePanning = false;
 
-
 function setView(x, y, z, targetY, targetZ) {
     camera.position.set(x, y, z);
 
     controls.target.set(1, targetY, targetZ);
 
     controls.update();
-    const cameraDistance = controls.getDistance();
-
-const near = THREE.MathUtils.clamp(
-    cameraDistance * 0.025,
-    0.001,
-    1.5
-);
-
-if (camera.near !== near) {
-    camera.near = near;
-    camera.updateProjectionMatrix();
-}
 }
 
 setView(36, 36, 43, 0, -1);
 
+// Performance counter
 
-// FPS counter
 const stats = new Stats();
 
 stats.showPanel(0);
+
 document.body.appendChild(stats.dom);
 
+// Loading messages
 
-// Loading and benchmark messages
 const message = document.createElement('div');
 
 message.style.cssText = `
@@ -109,9 +101,7 @@ document.body.appendChild(message);
 
 message.textContent = 'Loading island...';
 
-
 let benchmark = null;
-
 
 function measurePerformance(time) {
     if (!benchmark) return;
@@ -127,7 +117,9 @@ function measurePerformance(time) {
 
     if (elapsed < 10000) return;
 
-    const fps = (benchmark.frames * 1000 / elapsed).toFixed(1);
+    const fps = (
+        benchmark.frames * 1000 / elapsed
+    ).toFixed(1);
 
     const { calls, triangles } = renderer.info.render;
 
@@ -137,6 +129,7 @@ function measurePerformance(time) {
 
     console.table({
         'Average FPS': fps,
+        'Frame time': (1000 / fps).toFixed(2) + ' ms',
         'Draw calls': calls,
         'Triangles': triangles,
         'Textures': renderer.info.memory.textures,
@@ -147,9 +140,11 @@ function measurePerformance(time) {
     benchmark = null;
 }
 
-
 // Load the world
+
 async function start() {
+    message.textContent = 'Creating sky and lighting...';
+
     const sky = createSky(scene, renderer);
 
     const lighting = createLighting(
@@ -157,6 +152,8 @@ async function start() {
         renderer,
         sky.sunPosition
     );
+
+    message.textContent = 'Generating terrain...';
 
     const [island, material] = await Promise.all([
         createTerrain(),
@@ -169,15 +166,20 @@ async function start() {
         treePositions
     } = island;
 
-
     // Terrain
-    const terrain = new THREE.Mesh(geometry, material);
+
+    const terrain = new THREE.Mesh(
+        geometry,
+        material
+    );
 
     terrain.castShadow = true;
     terrain.receiveShadow = true;
 
-
     // Ocean
+
+    message.textContent = 'Creating ocean...';
+
     const detail = createDetailTexture();
 
     const ocean = createOcean(
@@ -186,52 +188,83 @@ async function start() {
         sky.sunPosition
     );
 
+    // Shared vegetation data
 
-    // Vegetation
-    const vegetation = createVegetation(
+    message.textContent = 'Generating vegetation...';
+
+    const treeData = createTreeData(
         geometry,
         treePositions
+    );
 
+    const vegetation = createVegetation(
+        geometry,
+        treeData
     );
 
     const canopy = createCanopy(
-    vegetation.trees,
-    material
+        vegetation.trees,
+        material
     );
 
-    const detailedForest = await createForest(geometry,treePositions);
-          scene.add(detailedForest.forest);
+    // Detailed trees and ferns
 
-    scene.add(terrain, ocean, vegetation.trees);
-    const exploration = createExploration(
-    camera,
-    controls,
-    renderer,
-    terrain
+    message.textContent = 'Loading forest models...';
+
+    const detailedForest = await createForest(
+        geometry,
+        treeData
     );
 
-let previousTime = performance.now();
-   
+    scene.add(
+        terrain,
+        ocean,
+        vegetation.trees,
+        detailedForest.forest
+    );
 
     lighting.refreshShadows();
 
+    // Exploration camera
+
+    const exploration = createExploration(
+        camera,
+        controls,
+        renderer,
+        terrain
+    );
+
+    let previousTime = performance.now();
 
     // Graphics settings
-    const effects = createEffects(renderer, scene, camera);
+
+    const effects = createEffects(
+        renderer,
+        scene,
+        camera
+    );
 
     let useEffects = true;
     let bloom = false;
     let grading = true;
     let smoothing = true;
+    let canopyEnabled = true;
 
+    effects.setBloom(bloom);
+    effects.setGrading(grading);
+    effects.setAntialiasing(smoothing);
 
     function resize() {
-        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.aspect =
+            window.innerWidth / window.innerHeight;
 
         camera.updateProjectionMatrix();
 
         renderer.setPixelRatio(
-            Math.min(window.devicePixelRatio, pixelRatio)
+            Math.min(
+                window.devicePixelRatio,
+                pixelRatio
+            )
         );
 
         renderer.setSize(
@@ -246,9 +279,8 @@ let previousTime = performance.now();
 
     window.addEventListener('resize', resize);
 
+    // Developer controls
 
-    // Temporary controls for graphics testing
-    let canopyEnabled = true;
     window.addEventListener('keydown', (event) => {
         if (
             event.repeat ||
@@ -259,15 +291,21 @@ let previousTime = performance.now();
 
         switch (event.code) {
             case 'Digit1':
-                setView(36, 36, 43, 0, -1);
+                if (!exploration.active) {
+                    setView(36, 36, 43, 0, -1);
+                }
                 break;
 
             case 'Digit2':
-                setView(9, 6, 10, 1.5, -6);
+                if (!exploration.active) {
+                    setView(9, 6, 10, 1.5, -6);
+                }
                 break;
 
             case 'Digit3':
-                setView(6, 2.8, 2, 1, -5);
+                if (!exploration.active) {
+                    setView(6, 2.8, 2, 1, -5);
+                }
                 break;
 
             case 'KeyP':
@@ -290,11 +328,28 @@ let previousTime = performance.now();
                 break;
 
             case 'KeyT':
-                vegetation.trees.visible = !vegetation.trees.visible;
+                vegetation.trees.visible =
+                    !vegetation.trees.visible;
+                break;
+
+            case 'KeyY':
+                detailedForest.forest.visible =
+                    !detailedForest.forest.visible;
+                break;
+
+            case 'KeyH':
+                canopyEnabled = !canopyEnabled;
+
+                canopy.setStrength(
+                    canopyEnabled ? 0.85 : 0
+                );
+
                 break;
 
             case 'KeyQ':
-                pixelRatio = pixelRatio === 1.5 ? 1 : 1.5;
+                pixelRatio =
+                    pixelRatio === 1.5 ? 1 : 1.5;
+
                 resize();
                 break;
 
@@ -303,6 +358,7 @@ let previousTime = performance.now();
                     stats.dom.style.display === 'none'
                         ? 'block'
                         : 'none';
+
                 return;
 
             case 'KeyB':
@@ -312,21 +368,16 @@ let previousTime = performance.now();
                 };
 
                 message.hidden = false;
-                message.textContent = 'Measuring for 10 seconds...';
+
+                message.textContent =
+                    'Measuring for 10 seconds...';
+
                 return;
 
             case 'Escape':
                 benchmark = null;
                 message.hidden = true;
                 return;
-
-            case 'KeyH':
-                canopyEnabled = !canopyEnabled;
-                canopy.setStrength(
-                canopyEnabled ? 0.85 : 0
-                     );
-
-            break;
 
             default:
                 return;
@@ -349,48 +400,55 @@ let previousTime = performance.now();
             `${label} · Pixel ratio ${renderer.getPixelRatio()}`;
     });
 
-
     message.hidden = true;
 
     console.log('World loaded');
-    console.log('Trees:', vegetation.trees.count);
-    console.log('Terrain triangles:', geometry.index.count / 3);
 
+    console.table({
+        'Tree records': treeData.length,
+        'Vegetation instances': vegetation.trees.count,
+        'Terrain vertices': geometry.attributes.position.count,
+        'Terrain triangles': geometry.drawRange.count / 3
+    });
+
+    let previousTerrainDetail = -1;
 
     // Game loop
-    let previousTerrainDetail = -1;
+
     renderer.setAnimationLoop((time) => {
         stats.begin();
 
         const delta = Math.max(
-    0,
-    (time - previousTime) / 1000
-);
+            0,
+            (time - previousTime) / 1000
+        );
 
-previousTime = time;
+        previousTime = time;
 
-if (exploration.active) {
-    exploration.update(delta);
-} else {
-    controls.update();
-}
+        if (exploration.active) {
+            exploration.update(delta);
+        } else {
+            controls.update();
+        }
 
-const cameraDistance = exploration.active
-    ? 0.1
-    : controls.getDistance();
+        // Adjust depth precision
 
-const near = exploration.active
-    ? 0.001
-    : THREE.MathUtils.clamp(
-        cameraDistance * 0.025,
-        0.001,
-        1.5
-    );
+        const cameraDistance = exploration.active
+            ? 0.1
+            : controls.getDistance();
 
-if (camera.near !== near) {
-    camera.near = near;
-    camera.updateProjectionMatrix();
-}
+        const near = exploration.active
+            ? 0.001
+            : THREE.MathUtils.clamp(
+                cameraDistance * 0.025,
+                0.001,
+                1.5
+            );
+
+        if (camera.near !== near) {
+            camera.near = near;
+            camera.updateProjectionMatrix();
+        }
 
         const seconds = time / 1000;
 
@@ -398,18 +456,30 @@ if (camera.near !== near) {
 
         ocean.material.uniforms.time.value = seconds;
 
-       vegetation.update(cameraDistance);
-detailedForest.update(camera);
+        // Vegetation
 
-terrain.geometry.userData.updateDetail(
-    cameraDistance
-);
+        vegetation.update(cameraDistance);
 
-        const currentDetail = terrain.geometry.drawRange.start;
+        if (detailedForest.forest.visible) {
+            detailedForest.update(camera);
+        }
 
-         if (currentDetail !== previousTerrainDetail) {lighting.refreshShadows();
+        // Terrain detail
 
-          previousTerrainDetail = currentDetail;}
+        terrain.geometry.userData.updateDetail(
+            cameraDistance
+        );
+
+        const currentDetail =
+            terrain.geometry.drawRange.start;
+
+        if (currentDetail !== previousTerrainDetail) {
+            lighting.refreshShadows();
+
+            previousTerrainDetail = currentDetail;
+        }
+
+        // Render
 
         renderer.info.reset();
 
@@ -424,7 +494,6 @@ terrain.geometry.userData.updateDetail(
         stats.end();
     });
 }
-
 
 start().catch(error => {
     console.error('Failed to load world:', error);
