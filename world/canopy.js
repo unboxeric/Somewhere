@@ -33,7 +33,7 @@ export function createCanopy(treeData, material) {
 
                 const i = y * resolution + x;
 
-                // Overlapping crowns get darker, butblack never fully 
+                // Overlapping crowns get darker, but never fully black
                 cover[i] +=
                     (1 - cover[i]) * strength * (1 - away * away);
             }
@@ -73,6 +73,8 @@ export function createCanopy(treeData, material) {
         value: 0.85
     };
 
+
+    // Blend the canopy shadows into the terrain
     material.onBeforeCompile = function (shader, renderer) {
         originalShader.call(this, shader, renderer);
 
@@ -106,6 +108,22 @@ export function createCanopy(treeData, material) {
             float cover = 1.0 - canopyLight;
 
             cover *= canopyStrength;
+
+            // Up close you see dark, damp soil between the plants
+            float nearby = 1.0 - smoothstep(
+                0.15,
+                0.5,
+                length(vViewPosition)
+            );
+
+            ground *= mix(
+                vec3(1.0),
+                vec3(0.72, 0.55, 0.34),
+                nearby * (mixAmount.x + mixAmount.w)
+            );
+
+            // Nearby trees already cast real shadows
+            cover *= 1.0 - nearby * 0.7;
 
             vec3 forestTint = vec3(
                 0.68,

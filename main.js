@@ -5,6 +5,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createSky } from './rendering/sky.js';
 import { createLighting } from './rendering/lighting.js';
 import { createEffects } from './rendering/effects.js';
+import { clock, createDaytime } from './rendering/daytime.js';
 
 import { createTerrain } from './world/terrain.js';
 import { createOcean } from './world/ocean.js';
@@ -12,6 +13,7 @@ import { createGround } from './world/ground.js';
 import { createImpostors } from './world/impostors.js';
 import { createForest } from './world/forest.js';
 import { createGrass } from './world/grass.js';
+import { createRocks } from './world/rocks.js';
 import { createCanopy } from './world/canopy.js';
 import { createExploration } from './world/exploration.js';
 import { createTreeData } from './world/treeData.js';
@@ -49,6 +51,7 @@ renderer.setSize(
 
 renderer.info.autoReset = false;
 
+// Camera controls
 
 const controls = new OrbitControls(
     camera,
@@ -141,6 +144,7 @@ function measurePerformance(time) {
     benchmark = null;
 }
 
+// Load the world
 
 async function start() {
     message.textContent = 'Creating sky and lighting...';
@@ -165,6 +169,7 @@ async function start() {
         waterDistance
     } = island;
 
+    // Terrain
 
     const terrain = new THREE.Mesh(
         geometry,
@@ -174,6 +179,8 @@ async function start() {
     terrain.castShadow = true;
     terrain.receiveShadow = true;
 
+    // Ocean
+
     message.textContent = 'Creating ocean...';
 
     const detail = createDetailTexture();
@@ -181,8 +188,20 @@ async function start() {
     const ocean = createOcean(
         waterDistance,
         detail,
-        sky.sunPosition
+        sky,
+        renderer
     );
+
+    // Sun, moon and time of day
+
+    const daytime = createDaytime(
+        scene,
+        sky,
+        lighting,
+        ocean
+    );
+
+    // Shared vegetation data
 
     message.textContent = 'Generating vegetation...';
 
@@ -196,7 +215,7 @@ async function start() {
         material
     );
 
-    // Detailed trees
+    // Detailed trees and ferns
 
     message.textContent = 'Loading forest models...';
 
@@ -207,9 +226,14 @@ async function start() {
 
     const grass = createGrass(ground);
 
+    // Beach rocks made in Blender
+
+    const rocks = await createRocks(ground);
+
     scene.add(
         terrain,
         grass.mesh,
+        rocks.group,
         ocean,
         impostors.group,
         detailedForest.forest
@@ -217,7 +241,7 @@ async function start() {
 
     lighting.refreshShadows();
 
-     // Exploration Camera
+    // Exploration camera
 
     const exploration = createExploration(
         camera,
@@ -228,7 +252,7 @@ async function start() {
 
     let previousTime = performance.now();
 
-    // Graphics Settings
+    // Graphics settings
 
     const effects = createEffects(
         renderer,
@@ -271,7 +295,7 @@ async function start() {
 
     window.addEventListener('resize', resize);
 
-    // Dev Controlls
+    // Developer controls
 
     window.addEventListener('keydown', (event) => {
         if (
@@ -346,6 +370,25 @@ async function start() {
                 resize();
                 break;
 
+            // Move the clock one hour back or forward
+
+            case 'BracketLeft':
+            case 'BracketRight':
+                daytime.skip(event.code === 'BracketRight' ? 1 : -1);
+
+                benchmark = null;
+                message.hidden = false;
+                message.textContent = daytime.label();
+                return;
+
+            case 'KeyN':
+                clock.paused = !clock.paused;
+
+                benchmark = null;
+                message.hidden = false;
+                message.textContent = daytime.label();
+                return;
+
             case 'KeyF':
                 stats.dom.style.display =
                     stats.dom.style.display === 'none'
@@ -406,7 +449,7 @@ async function start() {
     let previousTerrainDetail = -1;
     let previousForest = -1;
 
-    // Game Loop
+    // Game loop
 
     renderer.setAnimationLoop((time) => {
         stats.begin();
@@ -424,7 +467,7 @@ async function start() {
             controls.update();
         }
 
-        // Adjust Depth
+        // Adjust depth precision
 
         const cameraDistance = exploration.active
             ? 0.1
@@ -446,6 +489,7 @@ async function start() {
         const seconds = time / 1000;
 
         sky.update(seconds);
+        daytime.update(delta);
 
         ocean.material.uniforms.time.value = seconds;
 
@@ -460,12 +504,13 @@ async function start() {
         }
 
         if (detailedForest.version !== previousForest) {
+            rocks.update(camera);
             lighting.followCamera(camera.position);
 
             previousForest = detailedForest.version;
         }
 
-        // Terrain
+        // Terrain detail
 
         terrain.geometry.userData.updateDetail(
             cameraDistance

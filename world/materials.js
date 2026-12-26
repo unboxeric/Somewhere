@@ -269,8 +269,8 @@ export async function createTerrainMaterial() {
 
             float closeDetail =
                 1.0 - smoothstep(
-                    15.0,
-                    100.0,
+                    0.12,
+                    1.3,
                     cameraDistance
                 );
 
@@ -414,12 +414,22 @@ export async function createTerrainMaterial() {
             );
 
             // Pale coral sand
-            sandColour *= vec3(1.18, 1.12, 1.01);
+            float sandGrain = dot(
+                sandColour,
+                vec3(0.2126, 0.7152, 0.0722)
+            );
 
+            sandColour = vec3(0.78, 0.66, 0.48) * clamp(
+                0.55 + sandGrain * 1.9,
+                0.6,
+                1.25
+            );
+
+            // Only the water's edge is wet
             float wetSand =
                 1.0 - smoothstep(
-                    0.0,
-                    0.035,
+                    0.0004,
+                    0.0022,
                     p.y
                 );
 

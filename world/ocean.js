@@ -1,545 +1,462 @@
 import * as THREE from 'three';
 import { size } from './terrain.js';
 import { metresPerUnit } from './scale.js';
+import { createWaveTexture, createFoamTexture } from './waves.js';
 
-export function createOcean(waterDistance, detail, sunPosition) {
-    const geometry = new THREE.PlaneGeometry(
-        1500,
-        1500,
-        128,
-        128
+// Rings around the camera: small triangles close by, big ones far away
+function createRings() {
+    const rings = 240;
+    const sides = 256;
+    const nearest = 0.002;
+    const furthest = 1300;
+    const positions = [];
+    const indices = [];
+    for (let ring = 0; ring <= rings; ring++) {
+        const radius = ring === 0
+            ? 0
+            : nearest * Math.pow(furthest / nearest, ring / rings);
+        for (let side = 0; side < sides; side++) {
+            const angle = side / sides * Math.PI * 2;
+            positions.push(
+                Math.cos(angle) * radius,
+                0,
+                Math.sin(angle) * radius
+            );
+            if (ring === rings) continue;
+            const next = (side + 1) % sides;
+            const a = ring * sides + side;
+            const b = ring * sides + next;
+            const c = a + sides;
+            const d = b + sides;
+            indices.push(a, b, c, b, d, c);
+        }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute(positions, 3)
     );
+    geometry.setIndex(indices);
+    return geometry;
+}
 
+// Photograph the real sky, so the water reflects the real clouds
+function createSkyCamera(sky, renderer) {
+    const target = new THREE.WebGLCubeRenderTarget(256, {
+        type: THREE.HalfFloatType,
+        generateMipmaps: true,
+        minFilter: THREE.LinearMipmapLinearFilter
+    });
+    const camera = new THREE.CubeCamera(0.1, 1400, target);
+    const scene = new THREE.Scene();
+    const disc = sky.material.uniforms.showSunDisc;
+
+    function photograph() {
+        const parent = sky.parent;
+        disc.value = 0;
+        scene.add(sky);
+        camera.update(renderer, scene);
+        disc.value = 1;
+        if (parent) parent.add(sky);
+    }
+    photograph();
+
+    return { texture: target.texture, photograph };
+}
+
+// Used by both shaders. Everything here is measured in metres.
+const waterShape = `
+    uniform sampler2D coast;
+    uniform sampler2D grain;
+    uniform float time;
+    uniform float islandSize;
+    uniform float gridSize;
+    uniform float metres;
+
+    float grainNoise(vec2 uv) {
+        return texture2D(grain, uv).r - 0.78;
+    }
+
+    float shoreDistance(vec2 p) {
+        vec2 uv = p / islandSize + 0.5;
+        vec2 coastUV = (uv * (gridSize - 1.0) + 0.5) / gridSize;
+        float steps = texture2D(
+            coast,
+            clamp(coastUV, 0.0, 1.0)
+        ).r * 127.5;
+        float outside = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+        steps = mix(
+            steps,
+            127.5,
+            smoothstep(0.47, 0.5, outside)
+        );
+        return steps * islandSize / (gridSize - 1.0) * metres;
+    }
+
+    float reefRadius(vec2 p) {
+        vec2 lagoon = (p - vec2(1.0, -6.0)) / vec2(22.0, 28.0);
+        lagoon.x -= lagoon.y * 0.19;
+        return length(lagoon)
+            + grainNoise(p * 0.038) * 0.11
+            + grainNoise(p * 0.19) * 0.032;
+    }
+
+    float swellStrength(float radius, float shore) {
+        return mix(0.1, 1.0, smoothstep(0.98, 1.16, radius))
+            * smoothstep(4.0, 90.0, shore);
+    }
+
+    vec3 swell(
+        vec2 m,
+        vec2 direction,
+        float wavelength,
+        float height,
+        float footprint
+    ) {
+        float k = 6.28318 / wavelength;
+        float phase = dot(m, direction) * k - time * sqrt(9.81 * k);
+        height *= 1.0 - smoothstep(0.15, 0.45, footprint / wavelength);
+        float crest = exp(sin(phase) - 1.0);
+        return vec3(
+            crest * height,
+            direction * crest * cos(phase) * k * height
+        );
+    }
+
+    vec3 openWaves(vec2 m, float footprint) {
+        return
+            swell(m, vec2(0.80, 0.60), 71.0, 1.30, footprint) +
+            swell(m, vec2(0.96, 0.28), 43.0, 0.80, footprint) +
+            swell(m, vec2(0.45, 0.89), 27.0, 0.50, footprint) +
+            swell(m, vec2(0.99, -0.12), 16.0, 0.28, footprint) +
+            swell(m, vec2(0.62, 0.78), 9.0, 0.15, footprint);
+    }
+
+    vec2 beachWave(vec2 m, float shore) {
+        float bend = grainNoise(m / 420.0) * 3.0;
+        float place = fract(shore / 17.0 + time * 0.11 + bend);
+        float shape =
+            smoothstep(0.0, 0.16, place) *
+            (1.0 - smoothstep(0.16, 0.8, place));
+        float size =
+            smoothstep(0.5, 9.0, shore) *
+            (1.0 - smoothstep(16.0, 48.0, shore));
+        return vec2(shape * size * 0.24, place);
+    }
+
+    float tide(vec2 m) {
+        return sin(time * 0.69 + grainNoise(m / 420.0) * 18.0) * 0.045;
+    }
+`;
+
+export function createOcean(waterDistance, detail, sky, renderer) {
+    const skyCamera = createSkyCamera(sky.sky, renderer);
     const material = new THREE.ShaderMaterial({
-        // The shallow part lets the sand show through
         transparent: true,
-
         uniforms: {
             coast: { value: waterDistance },
             grain: { value: detail },
-            sun: { value: sunPosition },
+            waves: { value: createWaveTexture() },
+            foamMap: { value: createFoamTexture() },
+            skyMap: { value: skyCamera.texture },
+
+            // The clock changes these during the day
+            sun: { value: sky.sunPosition.clone() },
+            sunlight: { value: new THREE.Color(1, 0.94, 0.82) },
+            skylight: { value: new THREE.Color(1, 1, 1) },
             time: { value: 0 },
             islandSize: { value: size },
             gridSize: { value: waterDistance.image.width },
-            reflectionStrength: { value: 0.00 },
             metres: { value: metresPerUnit }
         },
-
         vertexShader: `
+            ${waterShape}
             varying vec3 world;
+            varying vec2 flatPosition;
 
             void main() {
-                world = (
-                    modelMatrix * vec4(position, 1.0)
-                ).xyz;
-
+                vec2 p = position.xz + cameraPosition.xz;
+                vec2 m = p * metres;
+                float shore = shoreDistance(p);
+                float strength = swellStrength(reefRadius(p), shore);
+                float spacing = length(position.xz) * metres * 0.056;
+                float near = 1.0 - smoothstep(1.0, 5.0, spacing);
+                float height =
+                    openWaves(m, spacing).x * strength +
+                    beachWave(m, shore).x * near +
+                    tide(m) * near;
+                flatPosition = p;
+                world = vec3(p.x, height / metres, p.y);
                 gl_Position = projectionMatrix
                     * viewMatrix
                     * vec4(world, 1.0);
             }
         `,
-
         fragmentShader: `
-            uniform sampler2D coast;
-            uniform sampler2D grain;
-
+            ${waterShape}
+            uniform sampler2D waves;
+            uniform sampler2D foamMap;
+            uniform samplerCube skyMap;
             uniform vec3 sun;
-
-            uniform float time;
-            uniform float islandSize;
-            uniform float gridSize;
-            uniform float reflectionStrength;
-            uniform float metres;
-
+            uniform vec3 sunlight;
+            uniform vec3 skylight;
             varying vec3 world;
+            varying vec2 flatPosition;
 
-            float waterNoise(vec2 uv) {
-                return texture2D(grain, uv).r - 0.78;
+            vec3 waveLayer(
+                vec2 m,
+                float tile,
+                float angle,
+                float speed,
+                float strength
+            ) {
+                float c = cos(angle);
+                float s = sin(angle);
+                mat2 turn = mat2(c, s, -s, c);
+                vec4 data = texture2D(
+                    waves,
+                    turn * m / tile + vec2(time * speed / tile, 0.0)
+                );
+                vec2 slope = data.xy * strength;
+                float lost = max(
+                    data.w * strength * strength - dot(slope, slope),
+                    0.0
+                );
+                return vec3(slope * turn, lost);
             }
 
-            // Small waves you can see from the beach. Far away, the
-            // texture's mipmaps smooth them out without flickering.
-            vec2 ripples(vec2 uv, float width) {
-                float e = 1.0 / 256.0;
-
-                return vec2(
-                    waterNoise(uv + vec2(e, 0.0)) -
-                    waterNoise(uv - vec2(e, 0.0)),
-                    waterNoise(uv + vec2(0.0, e)) -
-                    waterNoise(uv - vec2(0.0, e))
-                ) * width;
+            float caustics(vec2 m, vec2 slope) {
+                float a = texture2D(
+                    foamMap,
+                    m / 13.0 + slope * 0.08 + time * vec2(0.021, 0.013)
+                ).g;
+                float b = texture2D(
+                    foamMap,
+                    m.yx / 10.3 - slope * 0.08 - time * vec2(0.017, 0.024)
+                ).g;
+                return min(a, b);
             }
 
             void main() {
-                vec2 p = world.xz;
-
-                vec3 viewDir = normalize(
-                    cameraPosition - world
-                );
-
-                float cameraDistance = distance(
-                    cameraPosition,
-                    world
-                );
-
-                float nearDetail = 1.0 - smoothstep(
-                    3.0,
-                    35.0,
-                    cameraDistance
-                );
-
-                vec2 uv = p / islandSize + 0.5;
-
-                vec2 coastUV = (
-                    uv * (gridSize - 1.0) + 0.5
-                ) / gridSize;
-
-                float distanceToLand = texture2D(
-                    coast,
-                    clamp(coastUV, 0.0, 1.0)
-                ).r;
-
-                distanceToLand *=
-                    127.5 * islandSize / (gridSize - 1.0);
-
-                float outside = max(
-                    abs(uv.x - 0.5),
-                    abs(uv.y - 0.5)
-                );
-
-                distanceToLand = mix(
-                    distanceToLand,
-                    30.0,
-                    smoothstep(0.49, 0.51, outside)
-                );
-
-                // Coral and seabed variation
-
-                float reef = waterNoise(
-                    p * 0.038
-                );
-
-                float coral = waterNoise(
-                    p * 0.19
-                );
-
-                float seabed = waterNoise(
-                    p * 0.53
-                );
-
-                vec2 lagoon = (
-                    p - vec2(1.0, -6.0)
-                ) / vec2(22.0, 28.0);
-
-                lagoon.x -= lagoon.y * 0.19;
-
-                float radius =
-                    length(lagoon) +
-                    reef * 0.11 +
-                    coral * 0.032;
-
-                float shelf = 1.0 - smoothstep(
-                    0.95,
-                    1.12,
-                    radius
-                );
-
-                float shallow = 1.0 - smoothstep(
-                    0.05,
-                    4.5,
-                    distanceToLand * max(
-                        0.3,
-                        1.0 + reef * 0.8 + coral * 0.45
-                    )
-                );
-
-                float rim = 1.0 - smoothstep(
-                    0.0,
-                    0.095,
-                    abs(radius - 0.97)
-                );
-
-                // Tropical water
-
-                vec3 deepOcean = vec3(
-                    0.002,
-                    0.027,
-                    0.069
-                );
-
-                vec3 offshore = vec3(
-                    0.003,
-                    0.097,
-                    0.155
-                );
-
-                vec3 lagoonWater = vec3(
-                    0.008,
-                    0.235,
-                    0.265
-                );
-
-                vec3 turquoise = vec3(
-                    0.038,
-                    0.49,
-                    0.43
-                );
-
-                vec3 sandWater = vec3(
-                    0.24,
-                    0.59,
-                    0.48
-                );
-
-                vec3 water = mix(
-                    deepOcean,
-                    offshore,
-                    1.0 - smoothstep(1.0, 1.7, radius)
-                );
-
-                water = mix(
-                    water,
-                    lagoonWater,
-                    shelf
-                );
-
-                water = mix(
-                    water,
-                    turquoise,
-                    max(shallow, rim * 0.72)
-                );
-
-                float coastline = 1.0 - smoothstep(
-                    0.02,
-                    0.65,
-                    distanceToLand
-                );
-
-                water = mix(
-                    water,
-                    sandWater,
-                    coastline
-                );
-
-                float bottomVariation =
-                    reef * 0.55 +
-                    coral * 0.32 +
-                    seabed * 0.15;
-
-                water *= 1.0 + bottomVariation
-                    * max(shallow, shelf);
-
-                // Surface movement
-
-                vec2 driftA = time * vec2(
-                    0.008,
-                    0.003
-                );
-
-                vec2 driftB = time * vec2(
-                    -0.004,
-                    0.006
-                );
-
-                vec2 driftC = time * vec2(
-                    0.012,
-                    -0.008
-                );
-
-                vec2 warp = vec2(
-                    reef,
-                    coral
-                ) * 0.16;
-
-                vec2 ripple = p + warp;
-
-                float waveA = waterNoise(
-                    ripple * vec2(0.12, 0.34) + driftA
-                );
-
-                float waveB = waterNoise(
-                    ripple.yx * vec2(0.27, 0.09) + driftB
-                );
-
-                float waveC = waterNoise(
-                    ripple * vec2(0.75, 1.25) + driftC
-                );
-
-                float waveD = waterNoise(
-                    ripple.yx * vec2(1.4, 0.68) - driftA
-                );
-
-                float waveStrength = mix(
-                    0.055,
-                    0.16,
-                    nearDetail
-                );
-
-                waveStrength *= mix(
-                    1.0,
-                    0.68,
-                    shallow
-                );
-
-                vec3 normal = normalize(vec3(
-                    (waveA + waveC * 0.35 * nearDetail)
-                        * waveStrength,
-
-                    1.0,
-
-                    (waveB + waveD * 0.35 * nearDetail)
-                        * waveStrength
-                ));
-
-                // Waves measured in metres, for the beach view
-
+                vec2 p = flatPosition;
                 vec2 m = p * metres;
-
-                float closeWater = 1.0 - smoothstep(
-                    1.5,
-                    9.0,
-                    cameraDistance
+                vec3 toCamera = cameraPosition - world;
+                vec3 viewDir = normalize(toCamera);
+                float distanceMetres = length(toCamera) * metres;
+                float footprint = max(
+                    length(dFdx(m)),
+                    length(dFdy(m))
                 );
+                float shore = shoreDistance(p);
+                float radius = reefRadius(p);
+                float strength = swellStrength(radius, shore);
+                float reefNoise = grainNoise(p * 0.11);
+                float patchNoise = grainNoise(p * 0.43);
 
-                float shoreMetres = distanceToLand * metres;
-
-                float calm = mix(
-                    0.35,
-                    1.0,
-                    smoothstep(5.0, 90.0, shoreMetres)
+                // Depth of the sea floor
+                float beachDepth = shore * 0.082;
+                float sandbank = 2.0 + reefNoise * 3.5;
+                float depth = min(
+                    beachDepth,
+                    mix(beachDepth, max(sandbank, 0.9), 0.86)
                 );
+                depth += 17.0 * smoothstep(
+                    90.0,
+                    900.0,
+                    shore * (1.0 + reefNoise * 1.2)
+                ) * (1.0 + patchNoise * 1.3);
+                float reefTop =
+                    smoothstep(0.86, 0.94, radius) *
+                    smoothstep(20.0, 160.0, shore);
+                depth = mix(
+                    depth,
+                    1.7 + patchNoise * 3.0,
+                    reefTop
+                );
+                float ocean = smoothstep(1.0, 1.22, radius);
+                depth += ocean * ocean * 260.0;
 
-                vec2 smallWaves =
-                    ripples(m / 85.0 + time * vec2(0.013, 0.006), 0.95) +
-                    ripples(
-                        vec2(m.x * 0.8 - m.y * 0.6, m.x * 0.6 + m.y * 0.8)
-                            / 31.0 - time * vec2(0.017, 0.022),
-                        0.55
-                    );
+                // Waves
+                vec2 breaker = beachWave(m, shore);
+                depth = max(depth, beachDepth) * step(0.0, shore)
+                    + beachDepth * step(shore, 0.0);
+                depth += breaker.x + tide(m);
+                float wind = 1.0 + grainNoise(p * 0.21 + time * 0.0012) * 1.8;
+                float ripple = mix(0.55, 1.0, ocean)
+                    * smoothstep(-0.05, 0.9, depth)
+                    * wind;
+                vec3 small =
+                    waveLayer(m, 2.9, 0.4, 0.35, 0.062 * ripple) +
+                    waveLayer(m, 9.7, 2.3, 0.75, 0.075 * ripple) +
+                    waveLayer(m, 37.0, 0.9, 1.5, 0.070 * ripple) +
+                    waveLayer(m, 173.0, 0.6, 3.1, 0.060 * ripple);
+                vec2 slope = small.xy
+                    + openWaves(m, footprint * 2.0).yz * strength;
+                float e = 0.004;
+                vec2 toSea = vec2(
+                    shoreDistance(p + vec2(e, 0.0)) - shore,
+                    shoreDistance(p + vec2(0.0, e)) - shore
+                ) / (e * metres);
+                float ahead = beachWave(m, shore + 0.3).x;
+                slope += toSea * (ahead - breaker.x) / 0.3
+                    * (1.0 - smoothstep(0.5, 4.0, footprint));
+                vec3 normal = normalize(vec3(-slope.x, 1.0, -slope.y));
+                float roughness = sqrt(small.z + 0.0006);
 
-                normal = normalize(normal + vec3(
-                    smallWaves.x,
-                    0.0,
-                    smallWaves.y
-                ) * closeWater * calm);
+                // Look through the surface at the sea floor
+                vec3 bent = refract(-viewDir, normal, 0.75);
+                float path = max(depth, 0.0) / max(-bent.y, 0.35);
+                vec2 floorPosition = m + bent.xz * min(path, 25.0);
+                float floorFar = smoothstep(0.4, 6.0, footprint);
+                float grains = grainNoise(floorPosition / 14.0);
+                float ridges = grainNoise(floorPosition / 90.0);
+                vec3 seabed = vec3(0.74, 0.67, 0.53)
+                    * (1.0 + grains * 0.35 + ridges * 0.5);
+                float coralNoise =
+                    grainNoise(floorPosition / 1500.0) * 1.1 +
+                    grainNoise(floorPosition / 310.0) * 0.8 +
+                    grainNoise(floorPosition / 47.0) * 0.55;
+                float coral = smoothstep(0.06, 0.24, coralNoise)
+                    * smoothstep(35.0, 130.0, shore);
+                coral = max(
+                    coral,
+                    reefTop * smoothstep(-0.12, 0.2, coralNoise) * 0.75
+                );
+                vec3 coralColour = mix(
+                    vec3(0.12, 0.10, 0.055),
+                    vec3(0.24, 0.20, 0.12),
+                    clamp(0.5 + grains * 2.0, 0.0, 1.0)
+                );
+                seabed = mix(seabed, coralColour, coral * 0.85);
+                float light = caustics(floorPosition, slope);
+                float causticStrength =
+                    smoothstep(0.05, 0.7, depth) *
+                    exp(-max(depth, 0.0) * 0.13) *
+                    (1.0 - floorFar);
+                seabed *= 1.0 + (light * 1.5 - 0.3) * causticStrength;
 
-                // Light bends in the waves and moves over the sand
-                float glow = waterNoise(m / 41.0 + smallWaves * 0.12
-                    + time * 0.01);
-
-                water *= 1.0 + closeWater * shallow * glow * 0.9;
-
-                // Sky reflection
-
-                float facing = clamp(
-                    dot(normal, viewDir),
+                // Water removes red light first, then green
+                vec3 absorb = vec3(0.30, 0.052, 0.034);
+                vec3 through = exp(
+                    -absorb * (path + max(depth, 0.0))
+                );
+                vec3 lagoonColour = vec3(0.004, 0.165, 0.215);
+                vec3 oceanColour = vec3(0.002, 0.030, 0.082);
+                vec3 inside = mix(lagoonColour, oceanColour, ocean);
+                float sunHeight = max(normalize(sun).y, 0.0);
+                vec3 water =
+                    seabed * through * (
+                        skylight * 0.38 + sunlight * sunHeight * 0.8
+                    ) +
+                    inside * (1.0 - through) * skylight * 1.1;
+                float crest = clamp(
+                    dot(slope, -viewDir.xz) * 1.5,
                     0.0,
                     1.0
                 );
+                water += vec3(0.0, 0.10, 0.085) * skylight * crest
+                    * (1.0 - exp(-max(depth, 0.0)));
 
-                float fresnel =
-                    0.02 +
-                    0.98 * pow(1.0 - facing, 5.0);
-
-                vec3 reflectedView = reflect(
-                    -viewDir,
-                    normal
+                // Reflect the sky
+                float facing = clamp(dot(normal, viewDir), 0.0, 1.0);
+                float spread = roughness + length(small.xy) * 0.25;
+                float fresnel = 0.02 + 0.98
+                    * pow(1.0 - facing, 5.0 * exp(-2.69 * spread))
+                    / (1.0 + 22.7 * pow(spread, 1.5));
+                vec3 reflected = reflect(-viewDir, normal);
+                reflected.y = abs(reflected.y) + spread * 0.9;
+                vec3 skyColour = textureLod(
+                    skyMap,
+                    reflected,
+                    2.5 + spread * 12.0
+                ).rgb;
+                float glow = max(
+                    skyColour.r,
+                    max(skyColour.g, skyColour.b)
                 );
+                skyColour *= 2.0 / (2.0 + glow);
+                water = mix(water, skyColour, fresnel);
 
-                vec3 horizonColour = vec3(
-                    0.39,
-                    0.58,
-                    0.72
-                );
-
-                vec3 upperSky = vec3(
-                    0.12,
-                    0.32,
-                    0.58
-                );
-
-                vec3 skyReflection = mix(
-                    horizonColour,
-                    upperSky,
-                    smoothstep(
-                        0.0,
-                        0.85,
-                        reflectedView.y
-                    )
-                );
-
-                water = mix(
-                    water,
-                    skyReflection,
-                    fresnel * 0.72
-                );
-
-                // Sun reflection
-
+                // Reflect the sun as thousands of small glints
                 vec3 lightDir = normalize(sun);
-
-                float alignment = clamp(
-                    dot(
-                        reflect(-lightDir, normal),
-                        viewDir
-                    ),
-                    0.0,
-                    1.0
+                vec3 middle = normalize(lightDir + viewDir);
+                float a2 = max(small.z * 2.0, 0.0007);
+                float nh = max(dot(normal, middle), 0.0);
+                float tail = nh * nh * (a2 - 1.0) + 1.0;
+                float glint = a2 / (3.14159 * tail * tail);
+                float sunFresnel = 0.02 + 0.98 * pow(
+                    1.0 - clamp(dot(viewDir, middle), 0.0, 1.0),
+                    5.0
                 );
+                water += sunlight * min(
+                    glint * sunFresnel * 0.28,
+                    6.0
+                ) * smoothstep(0.0, 0.3, depth);
 
-                float sharpness = mix(
-                    32.0,
-                    85.0,
-                    nearDetail
+                // Foam
+                float laceA = texture2D(
+                    foamMap,
+                    m / 6.1 + slope * 0.12 + time * vec2(0.012, 0.007)
+                ).r;
+                float laceB = texture2D(
+                    foamMap,
+                    m.yx / 17.0 - time * vec2(0.006, 0.009)
+                ).r;
+                float lace = laceA * 0.6 + laceB * 0.55;
+                float front =
+                    smoothstep(0.04, 0.14, breaker.y) *
+                    (1.0 - smoothstep(0.16, 0.62, breaker.y));
+                float surf = front
+                    * smoothstep(0.3, 4.0, shore)
+                    * (1.0 - smoothstep(9.0, 27.0, shore))
+                    * smoothstep(-0.18, 0.12, grainNoise(m / 330.0));
+                float edge = 1.0 - smoothstep(0.02, 0.22, depth);
+                float beachFoam = max(surf, edge * 0.85);
+                float sets = fract(
+                    (radius - 1.0) * 26.0 +
+                    time * 0.055 +
+                    grainNoise(p * 0.5) * 1.5
                 );
-
-                float variance = min(
-                    length(dFdx(normal)) +
-                    length(dFdy(normal)),
-                    1.0
-                );
-
-                float filteredSharpness =
-                    sharpness / (1.0 + variance * 45.0);
-
-                float highlight = pow(
-                    alignment,
-                    filteredSharpness
-                );
-
-                highlight *= filteredSharpness / sharpness;
-
-                float broadHighlight = pow(
-                    alignment,
-                    12.0
-                ) * 0.055;
-
-                vec3 sunlight = vec3(
-                    1.0,
-                    0.94,
-                    0.82
-                );
-
-                water += sunlight * (
-                    highlight * 0.55 +
-                    broadHighlight
-                ) * reflectionStrength;
-
-                // Sun sparkles on the small waves
-                float sparkle = pow(alignment, 420.0) * 5.0
-                    + pow(alignment, 60.0) * 0.16;
-
-                water += sunlight * min(sparkle, 4.0) * closeWater;
-
-                // Shoreline foam
-
-                float foamNoise = waterNoise(
-                    p * 0.85 + driftB
-                );
-
-                float beachFoam = 1.0 - smoothstep(
-                    0.015,
-                    0.14,
-                    distanceToLand + foamNoise * 0.045
-                );
-
                 float reefFoam =
-                    rim *
-                    smoothstep(
-                        0.08,
-                        0.34,
-                        waveA + waveB
-                    );
-
-                float foam = clamp(
-                    beachFoam * 0.46 +
-                    reefFoam * 0.28,
-                    0.0,
-                    0.65
-                );
-
-                vec3 foamColour = vec3(
-                    0.76,
-                    0.85,
-                    0.83
-                );
-
-                // Waves roll up the beach and leave thin lines of foam
-                float rolling = fract(
-                    shoreMetres / 13.0 + time * 0.085 +
-                    waterNoise(m / 260.0) * 1.6
-                );
-
-                float lace = smoothstep(
-                    -0.12,
-                    0.2,
-                    waterNoise(m / 19.0 + smallWaves * 0.05)
-                );
-
-                float surf =
-                    smoothstep(0.72, 0.97, rolling) *
-                    (1.0 - smoothstep(0.97, 1.0, rolling)) *
-                    (1.0 - smoothstep(9.0, 34.0, shoreMetres));
-
-                float edge = 1.0 - smoothstep(
-                    0.5,
-                    4.0 + sin(time * 0.53) * 1.5,
-                    shoreMetres
-                );
-
-                float beach = clamp(
-                    (surf * 0.95 + edge * 0.7) * lace,
-                    0.0,
-                    0.85
-                );
-
-                foam = mix(foam, beach, closeWater);
-
+                    smoothstep(0.985, 1.005, radius) *
+                    (1.0 - smoothstep(1.02, 1.055, radius)) *
+                    smoothstep(150.0, 400.0, shore) *
+                    (0.35 + 0.65 * smoothstep(0.35, 0.9, sets)) *
+                    smoothstep(-0.16, 0.14, patchNoise);
+                float amount = max(beachFoam, reefFoam);
+                float foam = smoothstep(
+                    1.0 - amount,
+                    1.55 - amount * 0.75,
+                    lace + amount * 0.35
+                ) * step(0.001, amount);
                 water = mix(
                     water,
-                    foamColour,
-                    foam
+                    vec3(0.84, 0.90, 0.90) * skylight * 1.1,
+                    clamp(foam, 0.0, 0.92)
                 );
 
-                // Ocean horizon
-
-                float haze = smoothstep(
-                    40.0,
-                    430.0,
-                    cameraDistance
+                // Fade into the real sky at the horizon
+                float haze = 1.0 - exp(
+                    -pow(distanceMetres / 95000.0, 1.6)
                 );
-
-                haze = pow(haze, 0.8);
-
-                water = mix(
-                    water,
-                    vec3(0.74, 0.84, 0.9),
-                    haze
-                );
-
-                float clear = mix(
-                    1.0,
-                    smoothstep(-2.0, 9.0, shoreMetres),
-                    closeWater
-                );
-
-                gl_FragColor = vec4(
-                    max(water, vec3(0.0)),
-                    max(max(clear, foam), fresnel)
-                );
-
+                vec3 horizon = textureLod(
+                    skyMap,
+                    vec3(-viewDir.x, 0.012, -viewDir.z),
+                    3.0
+                ).rgb;
+                water = mix(water, min(horizon, vec3(1.6)), haze);
+                float alpha = smoothstep(0.0, 0.5, depth);
+                alpha = max(alpha, foam * smoothstep(0.0, 0.03, depth));
+                gl_FragColor = vec4(water, alpha);
                 #include <tonemapping_fragment>
                 #include <colorspace_fragment>
             }
         `
     });
+    const ocean = new THREE.Mesh(createRings(), material);
 
-    const ocean = new THREE.Mesh(
-        geometry,
-        material
-    );
-
-    ocean.rotation.x = -Math.PI / 2;
-
+    // The shader moves the rings, so Three.js can't tell where they are
+    ocean.frustumCulled = false;
+    ocean.userData.photographSky = skyCamera.photograph;
     return ocean;
 }

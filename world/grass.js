@@ -107,10 +107,15 @@ function createMaterial() {
 
             float size = look.x * far;
 
+            // Empty spots must shrink in every direction, or their flat
+            // blades poke out of the sand as black specks
+            float wide = smoothstep(0.0, ${toWorld(0.12).toFixed(7)}, size)
+                * ${toWorld(1).toFixed(7)};
+
             vec3 blade = vec3(
-                (c * position.x + s * position.z) * ${toWorld(1).toFixed(7)},
+                (c * position.x + s * position.z) * wide,
                 position.y * size,
-                (c * position.z - s * position.x) * ${toWorld(1).toFixed(7)}
+                (c * position.z - s * position.x) * wide
             );
 
             float tip = position.y * position.y;
@@ -182,10 +187,10 @@ export function createGrass(ground) {
     mesh.frustumCulled = false;
     mesh.visible = false;
 
-
     let lastColumn = null;
     let lastRow = null;
 
+    // The same place always gets the same random numbers
     function hash(x, z, salt) {
         let h = Math.imul(x, 374761393) ^ Math.imul(z, 668265263) ^ salt;
 

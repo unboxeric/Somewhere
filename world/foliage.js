@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { toWorld } from './scale.js';
 
+// Values shared by every plant on the island
 export const foliage = {
     time: { value: 0 },
 
-    // Real trees into pictures
+    // Real trees turn into pictures between these distances
     fadeStart: { value: toWorld(70) },
     fadeEnd: { value: toWorld(85) }
 };
@@ -26,6 +27,8 @@ export const windShader = `
 `;
 
 
+// The same pattern hides the picture exactly where the real tree
+// appears, so the swap has no jump and needs no transparency.
 export const fadeShader = `
     float fadePattern() {
         return fract(52.9829189 * fract(
@@ -35,8 +38,13 @@ export const fadeShader = `
 `;
 
 
+// Sunlight that shines through the leaves
 export const leafLight = `
     #include <lights_fragment_end>
+
+    // Light bounces between the leaves, so shade is never black
+    reflectedLight.indirectDiffuse *=
+        1.0 + leafiness * vec3(0.95, 1.0, 0.6);
 
     #if NUM_DIR_LIGHTS > 0
         vec3 sunSide = directionalLights[0].direction;
@@ -137,7 +145,7 @@ export function createFoliageMaterial(options) {
         }
 
         if (leaves) {
-        
+            // Both sides of a leaf use the soft shape of the whole crown
             shader.fragmentShader = shader.fragmentShader
                 .replace(
                     '#include <normal_fragment_begin>',
@@ -157,7 +165,7 @@ export function createFoliageMaterial(options) {
 }
 
 
-// Give every tree a slightly unique green
+// Give every tree a slightly different green
 export function tintTree(tree, color) {
     return color.setRGB(
         tree.brightness * (0.7 + tree.warmth * 0.34),
