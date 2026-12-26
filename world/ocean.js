@@ -3,7 +3,6 @@ import { size } from './terrain.js';
 import { metresPerUnit } from './scale.js';
 import { createWaveTexture, createFoamTexture } from './waves.js';
 
-// Rings around the camera: small triangles close by, big ones far away
 function createRings() {
     const rings = 240;
     const sides = 256;
@@ -40,7 +39,6 @@ function createRings() {
     return geometry;
 }
 
-// Photograph the real sky, so the water reflects the real clouds
 function createSkyCamera(sky, renderer) {
     const target = new THREE.WebGLCubeRenderTarget(256, {
         type: THREE.HalfFloatType,
@@ -60,23 +58,21 @@ function createSkyCamera(sky, renderer) {
         if (parent) parent.add(sky);
     }
     photograph();
-
     return { texture: target.texture, photograph };
 }
 
-// Used by both shaders. Everything here is measured in metres.
+// Used by both shaders
 const waterShape = `
     uniform sampler2D coast;
     uniform sampler2D grain;
+    uniform sampler2D lagoon;
     uniform float time;
     uniform float islandSize;
     uniform float gridSize;
     uniform float metres;
-
     float grainNoise(vec2 uv) {
         return texture2D(grain, uv).r - 0.78;
     }
-
     float shoreDistance(vec2 p) {
         vec2 uv = p / islandSize + 0.5;
         vec2 coastUV = (uv * (gridSize - 1.0) + 0.5) / gridSize;
@@ -93,19 +89,23 @@ const waterShape = `
         return steps * islandSize / (gridSize - 1.0) * metres;
     }
 
-    float reefRadius(vec2 p) {
-        vec2 lagoon = (p - vec2(1.0, -6.0)) / vec2(22.0, 28.0);
-        lagoon.x -= lagoon.y * 0.19;
-        return length(lagoon)
-            + grainNoise(p * 0.038) * 0.11
-            + grainNoise(p * 0.19) * 0.032;
+    // Real Bora Bora from space. Red: depth, green: coral, blue: reef line
+    vec3 lagoonMap(vec2 p) {
+        vec2 wobble = vec2(
+            grainNoise(p * 1.7),
+            grainNoise(p.yx * 1.9 + 0.3)
+        ) * 0.09;
+        return texture2D(lagoon, (p + wobble) / islandSize + 0.5).rgb;
     }
 
-    float swellStrength(float radius, float shore) {
-        return mix(0.1, 1.0, smoothstep(0.98, 1.16, radius))
+    // Metres past the reef: minus is lagoon, plus is open sea
+    float pastReef(vec3 map) {
+        return (map.b - 0.5) * 1200.0;
+    }
+    float swellStrength(float past, float shore) {
+        return mix(0.1, 1.0, smoothstep(-60.0, 350.0, past))
             * smoothstep(4.0, 90.0, shore);
     }
-
     vec3 swell(
         vec2 m,
         vec2 direction,
@@ -122,7 +122,6 @@ const waterShape = `
             direction * crest * cos(phase) * k * height
         );
     }
-
     vec3 openWaves(vec2 m, float footprint) {
         return
             swell(m, vec2(0.80, 0.60), 71.0, 1.30, footprint) +
@@ -131,7 +130,6 @@ const waterShape = `
             swell(m, vec2(0.99, -0.12), 16.0, 0.28, footprint) +
             swell(m, vec2(0.62, 0.78), 9.0, 0.15, footprint);
     }
-
     vec2 beachWave(vec2 m, float shore) {
         float bend = grainNoise(m / 420.0) * 3.0;
         float place = fract(shore / 17.0 + time * 0.11 + bend);
@@ -143,19 +141,22 @@ const waterShape = `
             (1.0 - smoothstep(16.0, 48.0, shore));
         return vec2(shape * size * 0.24, place);
     }
-
     float tide(vec2 m) {
         return sin(time * 0.69 + grainNoise(m / 420.0) * 18.0) * 0.045;
     }
 `;
 
 export function createOcean(waterDistance, detail, sky, renderer) {
+    const lagoon = new THREE.TextureLoader().load('/terrain/lagoon.png');
+    lagoon.flipY = false;
+    lagoon.anisotropy = 8;
     const skyCamera = createSkyCamera(sky.sky, renderer);
     const material = new THREE.ShaderMaterial({
         transparent: true,
         uniforms: {
             coast: { value: waterDistance },
             grain: { value: detail },
+            lagoon: { value: lagoon },
             waves: { value: createWaveTexture() },
             foamMap: { value: createFoamTexture() },
             skyMap: { value: skyCamera.texture },
@@ -173,12 +174,14 @@ export function createOcean(waterDistance, detail, sky, renderer) {
             ${waterShape}
             varying vec3 world;
             varying vec2 flatPosition;
-
             void main() {
                 vec2 p = position.xz + cameraPosition.xz;
                 vec2 m = p * metres;
                 float shore = shoreDistance(p);
-                float strength = swellStrength(reefRadius(p), shore);
+                float strength = swellStrength(
+                    pastReef(lagoonMap(p)),
+                    shore
+                );
                 float spacing = length(position.xz) * metres * 0.056;
                 float near = 1.0 - smoothstep(1.0, 5.0, spacing);
                 float height =
@@ -202,7 +205,6 @@ export function createOcean(waterDistance, detail, sky, renderer) {
             uniform vec3 skylight;
             varying vec3 world;
             varying vec2 flatPosition;
-
             vec3 waveLayer(
                 vec2 m,
                 float tile,
@@ -224,7 +226,6 @@ export function createOcean(waterDistance, detail, sky, renderer) {
                 );
                 return vec3(slope * turn, lost);
             }
-
             float caustics(vec2 m, vec2 slope) {
                 float a = texture2D(
                     foamMap,
@@ -236,7 +237,6 @@ export function createOcean(waterDistance, detail, sky, renderer) {
                 ).g;
                 return min(a, b);
             }
-
             void main() {
                 vec2 p = flatPosition;
                 vec2 m = p * metres;
@@ -248,38 +248,29 @@ export function createOcean(waterDistance, detail, sky, renderer) {
                     length(dFdy(m))
                 );
                 float shore = shoreDistance(p);
-                float radius = reefRadius(p);
-                float strength = swellStrength(radius, shore);
-                float reefNoise = grainNoise(p * 0.11);
+                vec3 map = lagoonMap(p);
+                float past = pastReef(map);
+                float strength = swellStrength(past, shore);
                 float patchNoise = grainNoise(p * 0.43);
 
                 // Depth of the sea floor
                 float beachDepth = shore * 0.082;
-                float sandbank = 2.0 + reefNoise * 3.5;
+                float mapDepth = map.r * map.r * 36.0;
+                float bumps = grainNoise(m / 75.0) * 0.9 + patchNoise * 1.2;
                 float depth = min(
                     beachDepth,
-                    mix(beachDepth, max(sandbank, 0.9), 0.86)
+                    max(mapDepth * (1.0 + bumps * 0.5), 0.45)
                 );
-                depth += 17.0 * smoothstep(
-                    90.0,
-                    900.0,
-                    shore * (1.0 + reefNoise * 1.2)
-                ) * (1.0 + patchNoise * 1.3);
-                float reefTop =
-                    smoothstep(0.86, 0.94, radius) *
-                    smoothstep(20.0, 160.0, shore);
                 depth = mix(
                     depth,
-                    1.7 + patchNoise * 3.0,
-                    reefTop
+                    1.2 + max(past, 0.0) * 0.2,
+                    smoothstep(0.0, 40.0, past)
                 );
-                float ocean = smoothstep(1.0, 1.22, radius);
+                float ocean = smoothstep(0.0, 600.0, past);
                 depth += ocean * ocean * 260.0;
 
                 // Waves
                 vec2 breaker = beachWave(m, shore);
-                depth = max(depth, beachDepth) * step(0.0, shore)
-                    + beachDepth * step(shore, 0.0);
                 depth += breaker.x + tide(m);
                 float wind = 1.0 + grainNoise(p * 0.21 + time * 0.0012) * 1.8;
                 float ripple = mix(0.55, 1.0, ocean)
@@ -310,17 +301,18 @@ export function createOcean(waterDistance, detail, sky, renderer) {
                 float floorFar = smoothstep(0.4, 6.0, footprint);
                 float grains = grainNoise(floorPosition / 14.0);
                 float ridges = grainNoise(floorPosition / 90.0);
-                vec3 seabed = vec3(0.74, 0.67, 0.53)
+                vec3 seabed = vec3(0.70, 0.66, 0.55)
                     * (1.0 + grains * 0.35 + ridges * 0.5);
                 float coralNoise =
                     grainNoise(floorPosition / 1500.0) * 1.1 +
                     grainNoise(floorPosition / 310.0) * 0.8 +
                     grainNoise(floorPosition / 47.0) * 0.55;
                 float coral = smoothstep(0.06, 0.24, coralNoise)
-                    * smoothstep(35.0, 130.0, shore);
+                    * smoothstep(35.0, 130.0, shore)
+                    * smoothstep(1.2, 3.5, mapDepth) * 0.7;
                 coral = max(
                     coral,
-                    reefTop * smoothstep(-0.12, 0.2, coralNoise) * 0.75
+                    map.g * smoothstep(-0.25, 0.12, coralNoise)
                 );
                 vec3 coralColour = mix(
                     vec3(0.12, 0.10, 0.055),
@@ -336,17 +328,23 @@ export function createOcean(waterDistance, detail, sky, renderer) {
                 seabed *= 1.0 + (light * 1.5 - 0.3) * causticStrength;
 
                 // Water removes red light first, then green
-                vec3 absorb = vec3(0.30, 0.052, 0.034);
+                vec3 absorb = vec3(0.46, 0.060, 0.038);
                 vec3 through = exp(
                     -absorb * (path + max(depth, 0.0))
                 );
-                vec3 lagoonColour = vec3(0.004, 0.165, 0.215);
+                vec3 lagoonColour = vec3(0.004, 0.200, 0.250);
                 vec3 oceanColour = vec3(0.002, 0.030, 0.082);
-                vec3 inside = mix(lagoonColour, oceanColour, ocean);
+                vec3 channelColour = vec3(0.002, 0.048, 0.120);
+                vec3 inside = mix(
+                    lagoonColour,
+                    channelColour,
+                    smoothstep(5.0, 24.0, depth)
+                );
+                inside = mix(inside, oceanColour, ocean);
                 float sunHeight = max(normalize(sun).y, 0.0);
                 vec3 water =
                     seabed * through * (
-                        skylight * 0.38 + sunlight * sunHeight * 0.8
+                        skylight * 0.30 + sunlight * sunHeight * 0.66
                     ) +
                     inside * (1.0 - through) * skylight * 1.1;
                 float crest = clamp(
@@ -375,7 +373,8 @@ export function createOcean(waterDistance, detail, sky, renderer) {
                     max(skyColour.g, skyColour.b)
                 );
                 skyColour *= 2.0 / (2.0 + glow);
-                water = mix(water, skyColour, fresnel);
+                float high = smoothstep(4.0, 40.0, footprint) * viewDir.y;
+                water = mix(water, skyColour, fresnel * (1.0 - high * 0.6));
 
                 // Reflect the sun as thousands of small glints
                 vec3 lightDir = normalize(sun);
@@ -391,7 +390,8 @@ export function createOcean(waterDistance, detail, sky, renderer) {
                 water += sunlight * min(
                     glint * sunFresnel * 0.28,
                     6.0
-                ) * smoothstep(0.0, 0.3, depth);
+                ) * smoothstep(0.0, 0.3, depth)
+                    * mix(1.0, 0.3, smoothstep(4.0, 40.0, footprint));
 
                 // Foam
                 float laceA = texture2D(
@@ -413,14 +413,15 @@ export function createOcean(waterDistance, detail, sky, renderer) {
                 float edge = 1.0 - smoothstep(0.02, 0.22, depth);
                 float beachFoam = max(surf, edge * 0.85);
                 float sets = fract(
-                    (radius - 1.0) * 26.0 +
+                    past / 198.0 +
                     time * 0.055 +
                     grainNoise(p * 0.5) * 1.5
                 );
                 float reefFoam =
-                    smoothstep(0.985, 1.005, radius) *
-                    (1.0 - smoothstep(1.02, 1.055, radius)) *
-                    smoothstep(150.0, 400.0, shore) *
+                    smoothstep(-70.0, -10.0, past) *
+                    (1.0 - smoothstep(35.0, 110.0, past)) *
+                    (1.0 - smoothstep(3.0, 8.0, mapDepth)) *
+                    smoothstep(40.0, 160.0, shore) *
                     (0.35 + 0.65 * smoothstep(0.35, 0.9, sets)) *
                     smoothstep(-0.16, 0.14, patchNoise);
                 float amount = max(beachFoam, reefFoam);
@@ -441,8 +442,12 @@ export function createOcean(waterDistance, detail, sky, renderer) {
                 );
                 vec3 horizon = textureLod(
                     skyMap,
-                    vec3(-viewDir.x, 0.012, -viewDir.z),
-                    3.0
+                    vec3(
+                        -viewDir.x,
+                        0.09 + max(viewDir.y, 0.0),
+                        -viewDir.z
+                    ),
+                    4.0 + 3.0 * smoothstep(0.02, 0.3, viewDir.y)
                 ).rgb;
                 water = mix(water, min(horizon, vec3(1.6)), haze);
                 float alpha = smoothstep(0.0, 0.5, depth);
@@ -455,7 +460,6 @@ export function createOcean(waterDistance, detail, sky, renderer) {
     });
     const ocean = new THREE.Mesh(createRings(), material);
 
-    // The shader moves the rings, so Three.js can't tell where they are
     ocean.frustumCulled = false;
     ocean.userData.photographSky = skyCamera.photograph;
     return ocean;

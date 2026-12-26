@@ -6,6 +6,7 @@ import { createSky } from './rendering/sky.js';
 import { createLighting } from './rendering/lighting.js';
 import { createEffects } from './rendering/effects.js';
 import { clock, createDaytime } from './rendering/daytime.js';
+import { createTiming } from './rendering/timing.js';
 
 import { createTerrain } from './world/terrain.js';
 import { createOcean } from './world/ocean.js';
@@ -112,28 +113,27 @@ function measurePerformance(time) {
 
     if (benchmark.start === null) {
         benchmark.start = time;
+        benchmark.previous = time;
         return;
     }
 
-    benchmark.frames++;
+    benchmark.timing.add(time - benchmark.previous);
+    benchmark.previous = time;
 
-    const elapsed = time - benchmark.start;
+    if (time - benchmark.start < 10000) return;
 
-    if (elapsed < 10000) return;
-
-    const fps = (
-        benchmark.frames * 1000 / elapsed
-    ).toFixed(1);
-
+    const { average, slowest, fps } = benchmark.timing.results();
     const { calls, triangles } = renderer.info.render;
 
     message.textContent =
-        `${fps} FPS · ${calls} draw calls · ` +
+        `${fps.toFixed(1)} FPS · slowest 1%: ${slowest.toFixed(1)} ms · ` +
+        `${calls} draw calls · ` +
         `${triangles.toLocaleString()} triangles`;
 
     console.table({
-        'Average FPS': fps,
-        'Frame time': (1000 / fps).toFixed(2) + ' ms',
+        'Average FPS': fps.toFixed(1),
+        'Frame time': average.toFixed(2) + ' ms',
+        'Slowest 1%': slowest.toFixed(2) + ' ms',
         'Draw calls': calls,
         'Triangles': triangles,
         'Textures': renderer.info.memory.textures,
@@ -400,7 +400,8 @@ async function start() {
             case 'KeyB':
                 benchmark = {
                     start: null,
-                    frames: 0
+                    previous: null,
+                    timing: createTiming()
                 };
 
                 message.hidden = false;
