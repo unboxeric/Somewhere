@@ -1,6 +1,79 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 
+const cumulus = `
+    float heap(vec2 q, vec2 size, vec2 seed, float level) {
+        vec2 p = q / size.y * 1.15 + seed;
+        float detail = noise(p, level) * 0.5
+            + noise(p * 2.1 + 3.7, level + 1.07) * 0.3
+            + noise(p * 4.4 + 1.9, level + 2.14) * 0.17
+            + noise(p * 9.2 + 7.3, level + 3.2) * 0.09
+            + noise(p * 19.0 + 5.1, level + 4.25) * 0.045;
+        float shape = q.y > 0.0
+            ? 1.0 - length(q / size)
+            : 1.0 - abs(q.x / size.x) + q.y / size.y * 5.0;
+        return shape + detail * 0.95 - 0.12;
+    }
+    void addClouds(
+        inout vec3 color, vec3 direction, vec3 glow,
+        float count, float base, float tall, float share, float row
+    ) {
+        float turn = atan(direction.z, direction.x) / 6.2831853;
+        float place = turn * count + row * 0.37 + time * cloudSpeed * 6.0;
+        float rise = asin(clamp(direction.y, -1.0, 1.0));
+        if (rise < base * 0.5 || rise > (base + tall) * 1.7) return;
+        float width = 6.2831853 / count;
+        float sunTurn = atan(vSunDirection.z, vSunDirection.x) / 6.2831853;
+        float round_ = fract(sunTurn - turn + 0.5) - 0.5;
+        vec2 toSun = normalize(vec2(
+            round_ * 6.2831853, asin(vSunDirection.y) - rise + 0.15
+        ));
+        for (int i = -1; i <= 1; i++) {
+            float cell = floor(place) + float(i);
+            vec2 name = vec2(mod(cell, count), row * 7.0 + 3.0);
+            if (hash(name) > share) continue;
+            float big = hash(name + 11.3);
+            vec2 size = vec2(
+                width * mix(0.42, 0.95, big),
+                tall * mix(0.45, 1.0, hash(name + 23.1) * 0.5 + big * 0.5)
+            );
+            vec2 q = vec2(
+                (place - cell - 0.5 - (hash(name + 5.7) - 0.5) * 0.7) * width,
+                rise - base * mix(0.8, 1.25, hash(name + 31.9))
+            );
+            if (abs(q.x) > size.x * 1.6 || q.y > size.y * 1.6) continue;
+            vec2 seed = vec2(hash(name + 2.2), hash(name + 8.8)) * 41.0;
+            float level = max(log2(
+                pixelAngle / size.y * 1.15 * NOISE_SIZE / NOISE_CELLS
+            ), 0.0);
+            float here = heap(q, size, seed, level);
+            if (here < 0.0) continue;
+            float near = heap(q + toSun * size.y * 0.11, size, seed, level);
+            float far = heap(q + toSun * size.y * 0.32, size, seed, level);
+            float thick = max(near, 0.0) * 0.9 + max(far, 0.0) * 1.0;
+            float light = exp(-thick * 1.15) + 0.12;
+            float edge = clamp(here - near, 0.0, 0.3) * 1.3;
+            float high = clamp(q.y / size.y, 0.0, 1.0);
+            float day = smoothstep(-0.06, 0.12, vSunDirection.y);
+            vec3 sunColor = vSunE * vSunFex * 0.0125;
+            sunColor = mix(
+                sunColor, vec3(dot(sunColor, vec3(0.33))),
+                smoothstep(0.1, 0.5, vSunDirection.y) * 0.85
+            );
+            vec3 air = mix(vec3(0.55, 0.68, 0.9), vec3(1.0), 0.35)
+                * dot(sunColor, vec3(0.33)) * mix(0.30, 0.52, high);
+            vec3 cloud = (sunColor * (light + edge) * 0.92 + air) * day
+                + glow * (0.5 + high * 0.6);
+            float alpha = smoothstep(0.0, 0.24, here);
+            alpha *= smoothstep(-0.16, 0.0, q.y / size.y) * 0.97;
+
+            // Clouds near the horizon stand behind many kilometres of air
+            cloud = mix(color, cloud, mix(0.72, 0.98, smoothstep(0.03, 0.3, rise)));
+            color = mix(color, cloud, alpha);
+        }
+    }
+`;
+
 const nightSky = `
     vec3 cloudGlow = vec3(0.0);
     {
@@ -17,6 +90,14 @@ const nightSky = `
             vec3(0.95, 0.27, 0.05) * exp(-up * 13.0) * toward * 1.1 +
             vec3(0.62, 0.17, 0.20) * exp(-up * 5.0) * (0.12 + toward * 0.5) +
             vec3(0.05, 0.09, 0.24) * exp(-up * 1.1)
+        );
+
+        // Clean sea air is deep blue almost down to the horizon
+        float noon = smoothstep(0.15, 0.6, height);
+        texColor *= mix(
+            vec3(1.0),
+            mix(vec3(0.5, 0.7, 0.98), vec3(0.2, 0.44, 0.84), exp(-up * 3.2)),
+            noon
         );
         float night = 1.0 - smoothstep(-0.2, -0.03, height);
         texColor += night * mix(
@@ -125,7 +206,21 @@ export function createSky(scene, renderer) {
         )
         .replace(
             '// Volumetric Cloud Slab',
-            nightSky
+            nightSky + `
+            addClouds(texColor, direction, cloudGlow, 34.0, 0.035, 0.05, 0.8, 1.0);
+            addClouds(texColor, direction, cloudGlow, 17.0, 0.07, 0.12, 0.6, 2.0);
+            addClouds(texColor, direction, cloudGlow, 9.0, 0.22, 0.2, 0.55, 3.0);
+            addClouds(texColor, direction, cloudGlow, 6.0, 0.55, 0.26, 0.5, 4.0);
+            `
+        )
+        .replace('void main() {', cumulus + '\nvoid main() {')
+        .replace(
+            // Rounder puffs. The original ridges look like cracked paint.
+            'float billow = ( 0.66 * abs( n5 ) + 0.34 * abs( n6 ) - 0.46 ) * 1.45;',
+            `
+            float billow = 0.3 * n5 + 0.25 * n6
+                - 0.35 * sqrt( n5 * n5 + 0.02 ) + 0.1;
+            `
         )
         .replace(
             'vec3 cloudColor = ( skyAmbientTop * heightBounce + sunColor * scatter ) * dayFactor;',
@@ -143,7 +238,7 @@ export function createSky(scene, renderer) {
             float high = max( texColor.r, max( texColor.g, texColor.b ) );
             float air = smoothstep( 0.04, 0.3, 1.0 - low / max( high, 0.001 ) );
             gl_FragColor = vec4(
-                texColor * mix( vec3( grey ), brightness, air ),
+                min( texColor * mix( vec3( grey ), brightness, air ), 8.0 ),
                 1.0
             );
             `
@@ -156,9 +251,9 @@ export function createSky(scene, renderer) {
     uniforms.absorptionScale.value = 1;
     uniforms.showSunDisc.value = 1;
     uniforms.sunSize.value = 1;
-    uniforms.cloudCoverage.value = 0.35;
-    uniforms.cloudDensity.value = 0.45;
-    uniforms.cloudElevation.value = 0.55;
+    uniforms.cloudCoverage.value = 0.16;
+    uniforms.cloudDensity.value = 0.75;
+    uniforms.cloudElevation.value = 0.6;
     uniforms.cloudScale.value = 0.0002;
     uniforms.cloudSpeed.value = 0.00002;
     scene.add(sky);
@@ -171,8 +266,6 @@ export function createSky(scene, renderer) {
         const previous = environmentMap;
         skyScene.add(sky);
 
-        // The sun light already covers the sun. Its disc is bright
-        // enough to overflow the capture and turn the land black.
         uniforms.showSunDisc.value = 0;
         environmentMap = generator.fromScene(
             skyScene,
@@ -206,7 +299,6 @@ export function createSky(scene, renderer) {
         environmentMap?.dispose();
         sky.dispose();
     }
-
     return {
         sky,
         sunPosition,

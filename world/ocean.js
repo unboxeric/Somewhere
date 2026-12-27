@@ -61,7 +61,6 @@ function createSkyCamera(sky, renderer) {
     return { texture: target.texture, photograph };
 }
 
-// Used by both shaders
 const waterShape = `
     uniform sampler2D coast;
     uniform sampler2D grain;
@@ -153,6 +152,10 @@ export function createOcean(waterDistance, detail, sky, renderer) {
     const skyCamera = createSkyCamera(sky.sky, renderer);
     const material = new THREE.ShaderMaterial({
         transparent: true,
+
+        blending: THREE.CustomBlending,
+        blendSrcAlpha: THREE.ZeroFactor,
+        blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
         uniforms: {
             coast: { value: waterDistance },
             grain: { value: detail },
@@ -161,7 +164,6 @@ export function createOcean(waterDistance, detail, sky, renderer) {
             foamMap: { value: createFoamTexture() },
             skyMap: { value: skyCamera.texture },
 
-            // The clock changes these during the day
             sun: { value: sky.sunPosition.clone() },
             sunlight: { value: new THREE.Color(1, 0.94, 0.82) },
             skylight: { value: new THREE.Color(1, 1, 1) },

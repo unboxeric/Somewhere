@@ -1,20 +1,35 @@
 import * as THREE from 'three';
+import { createHints } from './hints.js';
+import { createPlayer } from './player.js';
 import { toWorld, worldSize } from './scale.js';
 
-// Player movement (everything in seconds)
+// How the player moves. Everything is in metres and seconds.
 const player = {
-    eyeHeight: 1.7,
-    walkSpeed: 2.6,
-    runSpeed: 7,
+    eyeHeight: 1.68,
+    walkSpeed: 1.8,
+    runSpeed: 5.2,
+    speedUp: 5,
+    slowDown: 8,
     jumpSpeed: 4.2,
     gravity: 11,
     steepest: 1.2,
     deepest: 1.1,
-    headBob: 0.035,
     mouseSpeed: 0.002
 };
 
-export function createExploration(camera, controls, renderer, terrain) {
+// The camera behind the player, in metres
+const behind = {
+    distance: 3.4,
+    closest: 1.6,
+    furthest: 9,
+    height: 1.52,
+    side: 0.42,
+    aboveGround: 0.3
+};
+
+export function createExploration(
+    camera, controls, renderer, terrain, places, rocks
+) {
     const canvas = renderer.domElement;
     const heights = terrain.geometry.attributes.position;
     const cells = 768;
@@ -33,8 +48,19 @@ export function createExploration(camera, controls, renderer, terrain) {
     let flying = false;
     let onGround = true;
     let fallSpeed = 0;
-    let walked = 0;
+    let impact = 0;
+    let firstPerson = true;
+    let pullBack = 0;
+    let distance = behind.distance;
+    const eye = new THREE.Vector3(0, player.eyeHeight, 0);
+    const pivot = new THREE.Vector3();
+    const spot = new THREE.Vector3();
+    const lastFeet = new THREE.Vector3();
+    const speed = new THREE.Vector3();
+    const body = createPlayer(terrain.parent, floorAt);
+    const hints = createHints();
 
+    // Height of the ground or the sea floor
     function heightAt(x, z) {
         const u = (x / worldSize + 0.5) * cells;
         const v = (z / worldSize + 0.5) * cells;
@@ -50,6 +76,7 @@ export function createExploration(camera, controls, renderer, terrain) {
         const left = heights.getY(b);
         const top = heights.getY(a + 1);
 
+        // Every square of the island is made of two triangles
         if (s + t < 1) {
             const corner = heights.getY(a);
             return corner + (top - corner) * s + (left - corner) * t;
@@ -58,12 +85,18 @@ export function createExploration(camera, controls, renderer, terrain) {
         return corner + (left - corner) * (1 - s) + (top - corner) * (1 - t);
     }
 
+    // Like heightAt, but floors, stairs and stones count too
+    function floorAt(x, z) {
+        return places.floorAt(x, z, feet.y, heightAt(x, z));
+    }
+
     function stand(x, z) {
         feet.set(x, heightAt(x, z), z);
         velocity.set(0, 0, 0);
         fallSpeed = 0;
         onGround = true;
         flying = false;
+        lastFeet.copy(feet);
         camera.position.copy(feet);
         camera.position.y += toWorld(player.eyeHeight);
     }
@@ -80,6 +113,8 @@ export function createExploration(camera, controls, renderer, terrain) {
 
     function exit() {
         active = false;
+        body.group.visible = false;
+        hints.hide();
         keys.clear();
         if (document.pointerLockElement === canvas) {
             document.exitPointerLock();
@@ -106,14 +141,26 @@ export function createExploration(camera, controls, renderer, terrain) {
             const { x, z } = controls.target;
             enter();
 
+            // Start on the ground, or fly if there is only sea below
             flying = heightAt(x, z) < 0;
             if (!flying) {
                 stand(x, z);
                 lookAhead();
+                body.turnTo(rotation.y);
             }
             return;
         }
         if (!active) return;
+        if (event.code === 'KeyE' && !event.repeat) {
+            const chest = places.nearestChest(feet);
+            if (chest) places.open(chest);
+            return;
+        }
+        if (event.code === 'KeyZ' && !event.repeat) body.toggleMask();
+        if (event.code === 'KeyR' && !event.repeat) {
+            firstPerson = !firstPerson;
+            return;
+        }
         if (event.code === 'KeyX' && !event.repeat) {
             const { x, y, z } = camera.position;
             const deep = heightAt(x, z) < -toWorld(player.deepest);
@@ -157,16 +204,29 @@ export function createExploration(camera, controls, renderer, terrain) {
         raycaster.setFromCamera(mouse, camera);
         const [hit] = raycaster.intersectObject(terrain, false);
 
+        // Ignore the sand under the water
         if (!hit || hit.point.y < 0) return;
         enter();
         stand(hit.point.x, hit.point.z);
         lookAhead();
+        body.turnTo(rotation.y);
     }
 
     function onClick() {
         if (active && document.pointerLockElement !== canvas) {
             canvas.requestPointerLock();
         }
+    }
+
+    // Scroll to bring the third person camera closer or further away
+    function onWheel(event) {
+        if (!active || firstPerson) return;
+        event.preventDefault();
+        distance = THREE.MathUtils.clamp(
+            distance * Math.exp(event.deltaY * 0.0012),
+            behind.closest,
+            behind.furthest
+        );
     }
 
     function clearKeys() {
@@ -196,26 +256,49 @@ export function createExploration(camera, controls, renderer, terrain) {
             toWorld(fast ? 65 : 5) * delta
         );
     }
+    const inside = (x, z) =>
+        places.blocked(x, z, feet.y) || rocks.blocked(x, z, feet.y);
 
+    // Walls, big rocks, cliffs and deep water stop the player
     function canStand(x, z) {
-        const ground = heightAt(x, z);
+        if (inside(x, z)) return inside(feet.x, feet.z);
+        const natural = heightAt(x, z);
+        const ground = floorAt(x, z);
+        if (ground > natural) return true;
         const distance = Math.hypot(x - feet.x, z - feet.z);
         const climb = ground - heightAt(feet.x, feet.z);
         return climb <= distance * player.steepest &&
             (ground > -toWorld(player.deepest) || climb > 0);
     }
 
+    // Uphill and deep water are slow, and nobody runs backwards
+    function pace(fast) {
+        const depth = Math.max(0, -feet.y) / toWorld(player.deepest);
+        const back = keys.has('KeyS') && !keys.has('KeyW') && firstPerson;
+        const step = toWorld(0.5);
+        const climb = (heightAt(
+            feet.x + direction.x * step,
+            feet.z + direction.z * step
+        ) - heightAt(feet.x, feet.z)) / step;
+        return toWorld(fast && !back ? player.runSpeed : player.walkSpeed)
+            * (back ? 0.75 : 1)
+            * (1 - Math.min(depth, 1) * 0.65)
+            * (1 - THREE.MathUtils.clamp(climb, 0, 1) * 0.5);
+    }
+
     function walk(delta, fast) {
         const depth = Math.max(0, -feet.y) / toWorld(player.deepest);
-        const speed = toWorld(fast ? player.runSpeed : player.walkSpeed)
-            * (1 - Math.min(depth, 1) * 0.65);
-        if (direction.lengthSq() > 0) direction.normalize();
-        direction.multiplyScalar(speed);
+        const pressed = direction.lengthSq() > 0;
+        if (pressed) direction.normalize();
+        direction.multiplyScalar(pressed ? pace(fast) : 0);
 
-        velocity.lerp(direction, 1 - Math.exp(-delta * 9));
+        // A body needs time to speed up, and has little control in the air
+        const change = pressed ? player.speedUp : player.slowDown;
+        velocity.lerp(
+            direction, 1 - Math.exp(-delta * (onGround ? change : 0.8))
+        );
         const x = feet.x + velocity.x * delta;
         const z = feet.z + velocity.z * delta;
-        const before = { x: feet.x, z: feet.z };
         if (canStand(x, z)) {
             feet.x = x;
             feet.z = z;
@@ -224,48 +307,92 @@ export function createExploration(camera, controls, renderer, terrain) {
         } else if (canStand(feet.x, z)) {
             feet.z = z;
         }
-        const moved = Math.hypot(feet.x - before.x, feet.z - before.z);
-        const ground = heightAt(feet.x, feet.z);
+        const ground = floorAt(feet.x, feet.z);
+        impact = 0;
         if (onGround && keys.has('Space') && depth < 0.6) {
             fallSpeed = toWorld(player.jumpSpeed);
             onGround = false;
         }
+        // Walk off an edge and you fall
+        if (onGround && ground < feet.y - toWorld(0.6)) onGround = false;
         if (onGround) {
+            // Follow bumps softly, but never sink into the ground
             const soft = 1 - Math.exp(-delta * 16);
             feet.y = Math.max(
                 THREE.MathUtils.lerp(feet.y, ground, soft),
-                ground - toWorld(0.2)
+                ground - toWorld(0.32)
             );
-            walked += moved;
         } else {
             fallSpeed -= toWorld(player.gravity) * delta;
             feet.y += fallSpeed * delta;
             if (feet.y <= ground) {
                 feet.y = ground;
+                impact = -fallSpeed / toWorld(1);
                 fallSpeed = 0;
                 onGround = true;
             }
         }
-        const steps = Math.sin(walked / toWorld(1.5) * Math.PI * 2);
-        const bob = delta > 0
-            ? steps * player.headBob * Math.min(moved / delta / speed, 1)
-            : 0;
-        camera.position.set(
-            feet.x,
-            feet.y + toWorld(player.eyeHeight + bob),
-            feet.z
+    }
+
+    // Move the real body, then put the camera in its eyes or behind it
+    function follow(delta) {
+        body.group.visible = !flying;
+        if (flying) return;
+        speed.subVectors(feet, lastFeet)
+            .divideScalar(Math.max(delta, 0.001) * toWorld(1));
+        speed.y = 0;
+        lastFeet.copy(feet);
+        pullBack = THREE.MathUtils.damp(
+            pullBack, firstPerson ? 0 : 1, 9, delta
         );
+        body.update({
+            feet,
+            yaw: rotation.y,
+            velocity: speed,
+            onGround,
+            impact,
+            firstPerson: pullBack < 0.12
+        }, delta);
+        eye.lerp(body.eyeOffset(), 1 - Math.exp(-delta * 18));
+        camera.position.copy(feet);
+        camera.position.y += toWorld(eye.y);
+        if (pullBack < 0.002) return;
+        camera.getWorldDirection(forward);
+        right.set(Math.cos(rotation.y), 0, -Math.sin(rotation.y));
+        pivot.copy(feet).addScaledVector(
+            right, toWorld(behind.side) * pullBack
+        );
+        pivot.y += toWorld(THREE.MathUtils.lerp(
+            eye.y, behind.height, pullBack
+        ));
+
+        // Come closer when a hill is in the way
+        let free = distance * pullBack;
+        for (let part = 1; part <= 12; part++) {
+            const away = distance * pullBack * part / 12;
+            spot.copy(pivot).addScaledVector(forward, -toWorld(away));
+            const room = spot.y - Math.max(heightAt(spot.x, spot.z), 0);
+            if (room < toWorld(behind.aboveGround)) {
+                free = distance * pullBack * (part - 1) / 12;
+                break;
+            }
+        }
+        camera.position.copy(pivot).addScaledVector(forward, -toWorld(free));
     }
 
     function update(delta) {
-        if (!active || document.pointerLockElement !== canvas) return;
+        if (!active) return;
         const time = Math.min(delta, 0.05);
-        const fast = readKeys();
-        if (flying) {
-            fly(time, fast);
-        } else {
-            walk(time, fast);
+        if (document.pointerLockElement === canvas) {
+            const fast = readKeys();
+            if (flying) {
+                fly(time, fast);
+            } else {
+                walk(time, fast);
+            }
         }
+        follow(time);
+        hints.update(places, feet);
     }
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -274,9 +401,11 @@ export function createExploration(camera, controls, renderer, terrain) {
     document.addEventListener('pointerlockchange', clearKeys);
     canvas.addEventListener('dblclick', onDoubleClick);
     canvas.addEventListener('click', onClick);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
 
     function dispose() {
         if (active) exit();
+        hints.dispose();
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('keyup', onKeyUp);
         window.removeEventListener('blur', clearKeys);
@@ -284,6 +413,7 @@ export function createExploration(camera, controls, renderer, terrain) {
         document.removeEventListener('pointerlockchange', clearKeys);
         canvas.removeEventListener('dblclick', onDoubleClick);
         canvas.removeEventListener('click', onClick);
+        canvas.removeEventListener('wheel', onWheel);
     }
     return {
         update,

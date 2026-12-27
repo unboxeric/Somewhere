@@ -1,9 +1,7 @@
 import * as THREE from 'three';
 import { toWorld } from '../world/scale.js';
 
-// The island shadow map has one pixel for every seven metres. A second
-// map follows the player and gives nearby trees sharp shadows. Both
-// belong to the same sun, so the shader multiplies them together.
+
 THREE.ShaderChunk.lights_fragment_begin =
     THREE.ShaderChunk.lights_fragment_begin.replace(
         /(getDirectionalLightInfo\( directionalLight, directLight \);)/,
@@ -47,11 +45,10 @@ export function createLighting(scene, renderer, sunPosition) {
     camera.near = 45;
     camera.far = 155;
     camera.updateProjectionMatrix();
-    shadow.bias = -0.00008;
-    shadow.normalBias = 0.003;
+    shadow.bias = -0.0009;
+    shadow.normalBias = 0.012;
     shadow.radius = 1.5;
 
-    // Sharp shadows around the player. This light adds no brightness.
     const closeSun = new THREE.DirectionalLight(0xffffff, 0);
     closeSun.castShadow = true;
     scene.add(closeSun);
@@ -77,7 +74,7 @@ export function createLighting(scene, renderer, sunPosition) {
         0.9
     );
     scene.add(skyLight);
-    scene.environmentIntensity = 0.3;
+    scene.environmentIntensity = 0.1;
     scene.fog = new THREE.FogExp2(
         0xb9d2e0,
         0.0062
@@ -108,8 +105,6 @@ export function createLighting(scene, renderer, sunPosition) {
         renderer.shadowMap.needsUpdate = true;
     }
 
-    // Shadows and light must always come from the same place, so both
-    // move together in small steps of a third of a degree.
     const smallestTurn = Math.cos(THREE.MathUtils.degToRad(0.33));
 
     function setSun(newDirection, color, intensity) {
@@ -136,7 +131,6 @@ export function createLighting(scene, renderer, sunPosition) {
         closeSun.dispose();
         skyLight.dispose();
     }
-
     return {
         sun,
         skyLight,
