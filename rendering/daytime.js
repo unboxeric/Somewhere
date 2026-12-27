@@ -13,7 +13,7 @@ export const clock = {
 
 const latitude = degToRad(-16.5);
 const season = degToRad(10);
-const sunStrength = 2.65;
+const sunStrength = 3.7;
 const moonStrength = 0.85;
 const moods = [
     // Night
@@ -21,30 +21,30 @@ const moods = [
         height: -14, sun: 0xff6a2a, sky: 0x66799c, ground: 0x343c42,
         fill: 1.45, haze: 0x1b2a40, air: [0.42, 0.43, 0.46], exposure: 1.45
     },
-    // Last light
+    // Low light
     {
         height: -5, sun: 0xff6a2a, sky: 0x6f82b4, ground: 0x4a4648,
         fill: 1.45, haze: 0x57607f, air: [0.44, 0.42, 0.45], exposure: 1.4
     },
-    // The sun touches the sea
+    // Sunset
     {
         height: 1, sun: 0xff7b38, sky: 0xcdb3b0, ground: 0x6d5a4c,
         fill: 1.25, haze: 0xb98f7c, air: [0.46, 0.42, 0.44], exposure: 1.15
     },
-    // Golden hour
+    // Golden 
     {
         height: 9, sun: 0xffb272, sky: 0xd9d3d0, ground: 0x857355,
-        fill: 1.05, haze: 0xc9bdb0, air: [0.42, 0.43, 0.48], exposure: 0.92
+        fill: 1.1, haze: 0xc9bdb0, air: [0.42, 0.43, 0.48], exposure: 0.92
     },
-    // Morning and afternoon
+    // Morning - afternoon
     {
         height: 26, sun: 0xfff1dc, sky: 0xd6e4ee, ground: 0x8d8259,
-        fill: 0.9, haze: 0xb9d2e0, air: [0.36, 0.44, 0.53], exposure: 0.78
+        fill: 0.72, haze: 0xb9d2e0, air: [0.15, 0.36, 0.64], exposure: 0.78
     },
     // The sun is high
     {
         height: 60, sun: 0xfff6e8, sky: 0xd6e4ee, ground: 0x8d8259,
-        fill: 0.85, haze: 0xa9c9de, air: [0.23, 0.32, 0.44], exposure: 0.7
+        fill: 0.66, haze: 0xa9c9de, air: [0.05, 0.17, 0.4], exposure: 0.72
     }
 ].map((mood) => ({
     ...mood,
@@ -85,6 +85,9 @@ export function createDaytime(scene, sky, lighting, ocean) {
         exposure: 0
     };
     const light = new THREE.Color();
+
+    const shade = new THREE.Color(0xf0e6d2);
+    const shadeStrength = 1.1;
     const moonColor = new THREE.Color(0xb4c8ee);
     const turn = new THREE.Matrix4();
     let photographed = Infinity;
@@ -116,9 +119,11 @@ export function createDaytime(scene, sky, lighting, ocean) {
         const color = day ? now.sun : moonColor;
         const source = day ? sun : moon;
         lighting.setSun(source, color, strength);
-        lighting.skyLight.color.copy(now.sky);
+        const warm = smoothstep(height, 0, 26);
+        lighting.skyLight.color.copy(now.sky).lerp(shade, warm);
         lighting.skyLight.groundColor.copy(now.ground);
-        lighting.skyLight.intensity = now.fill;
+        lighting.skyLight.intensity =
+            now.fill * (1 + warm * shadeStrength);
         lighting.setExposure(now.exposure);
         scene.fog.color.copy(now.haze);
         turn.makeRotationAxis(pole, degToRad(clock.hour * 15));
@@ -161,6 +166,5 @@ export function createDaytime(scene, sky, lighting, ocean) {
         return `${hours}:${rest}${clock.paused ? ' · paused' : ''}`;
     }
     apply();
-
     return { update, skip, label };
 }
