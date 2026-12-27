@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { createHints } from './hints.js';
 import { createPlayer } from './player.js';
 import { toWorld, worldSize } from './scale.js';
+import { change, settings } from './settings.js';
 
-// How the player moves. Everything is in metres and seconds.
+// How the player moves 
 const player = {
     eyeHeight: 1.68,
     walkSpeed: 1.8,
@@ -17,7 +18,7 @@ const player = {
     mouseSpeed: 0.002
 };
 
-// The camera behind the player, in metres
+// 3rd person
 const behind = {
     distance: 3.4,
     closest: 1.6,
@@ -28,7 +29,7 @@ const behind = {
 };
 
 export function createExploration(
-    camera, controls, renderer, terrain, places, rocks
+    camera, controls, renderer, terrain, places, rocks, solidTrees
 ) {
     const canvas = renderer.domElement;
     const heights = terrain.geometry.attributes.position;
@@ -37,6 +38,7 @@ export function createExploration(
     const mouse = new THREE.Vector2();
     const direction = new THREE.Vector3();
     const forward = new THREE.Vector3();
+    const next = new THREE.Vector3();
     const right = new THREE.Vector3();
     const velocity = new THREE.Vector3();
     const feet = new THREE.Vector3();
@@ -45,11 +47,13 @@ export function createExploration(
     const savedTarget = new THREE.Vector3();
     const keys = new Set();
     let active = false;
+
+    // True while the browser decides if the game may use the mouse
+    let asking = false;
     let flying = false;
     let onGround = true;
     let fallSpeed = 0;
     let impact = 0;
-    let firstPerson = true;
     let pullBack = 0;
     let distance = behind.distance;
     const eye = new THREE.Vector3(0, player.eyeHeight, 0);
@@ -76,7 +80,6 @@ export function createExploration(
         const left = heights.getY(b);
         const top = heights.getY(a + 1);
 
-        // Every square of the island is made of two triangles
         if (s + t < 1) {
             const corner = heights.getY(a);
             return corner + (top - corner) * s + (left - corner) * t;
@@ -85,7 +88,6 @@ export function createExploration(
         return corner + (left - corner) * (1 - s) + (top - corner) * (1 - t);
     }
 
-    // Like heightAt, but floors, stairs and stones count too
     function floorAt(x, z) {
         return places.floorAt(x, z, feet.y, heightAt(x, z));
     }
@@ -108,7 +110,35 @@ export function createExploration(
         controls.enabled = false;
         rotation.setFromQuaternion(camera.quaternion, 'YXZ');
         active = true;
-        canvas.requestPointerLock();
+        lockMouse();
+    }
+
+    async function lockMouse() {
+        if (asking || document.pointerLockElement === canvas) return;
+        asking = true;
+        try {
+            await canvas.requestPointerLock();
+        } catch {
+            setTimeout(lockAgain, 1300);
+        }
+        asking = false;
+    }
+
+    async function lockAgain() {
+        if (!active || document.pointerLockElement === canvas) return;
+        try {
+            await canvas.requestPointerLock();
+        } catch {
+            hints.say('Click to look around', 5);
+        }
+    }
+
+    function startAt({ x, z, lookX, lookZ }) {
+        enter();
+        stand(x, z);
+        rotation.y = Math.atan2(x - lookX, z - lookZ);
+        lookAhead();
+        body.turnTo(rotation.y);
     }
 
     function exit() {
@@ -141,7 +171,6 @@ export function createExploration(
             const { x, z } = controls.target;
             enter();
 
-            // Start on the ground, or fly if there is only sea below
             flying = heightAt(x, z) < 0;
             if (!flying) {
                 stand(x, z);
@@ -158,7 +187,8 @@ export function createExploration(
         }
         if (event.code === 'KeyZ' && !event.repeat) body.toggleMask();
         if (event.code === 'KeyR' && !event.repeat) {
-            firstPerson = !firstPerson;
+            const isFirst = settings.camera === 'first';
+            change('camera', isFirst ? 'third' : 'first');
             return;
         }
         if (event.code === 'KeyX' && !event.repeat) {
@@ -184,9 +214,11 @@ export function createExploration(
 
     function onMouseMove(event) {
         if (!active || document.pointerLockElement !== canvas) return;
-        rotation.y -= event.movementX * player.mouseSpeed;
+        const turn = player.mouseSpeed * settings.mouseSpeed;
+        const up = settings.invertMouse ? -turn : turn;
+        rotation.y -= event.movementX * turn;
         rotation.x = THREE.MathUtils.clamp(
-            rotation.x - event.movementY * player.mouseSpeed,
+            rotation.x - event.movementY * up,
             -Math.PI / 2 + 0.01,
             Math.PI / 2 - 0.01
         );
@@ -214,13 +246,12 @@ export function createExploration(
 
     function onClick() {
         if (active && document.pointerLockElement !== canvas) {
-            canvas.requestPointerLock();
+            lockMouse();
         }
     }
 
-    // Scroll to bring the third person camera closer or further away
     function onWheel(event) {
-        if (!active || firstPerson) return;
+        if (!active || settings.camera === 'first') return;
         event.preventDefault();
         distance = THREE.MathUtils.clamp(
             distance * Math.exp(event.deltaY * 0.0012),
@@ -259,7 +290,6 @@ export function createExploration(
     const inside = (x, z) =>
         places.blocked(x, z, feet.y) || rocks.blocked(x, z, feet.y);
 
-    // Walls, big rocks, cliffs and deep water stop the player
     function canStand(x, z) {
         if (inside(x, z)) return inside(feet.x, feet.z);
         const natural = heightAt(x, z);
@@ -271,10 +301,10 @@ export function createExploration(
             (ground > -toWorld(player.deepest) || climb > 0);
     }
 
-    // Uphill and deep water are slow, and nobody runs backwards
     function pace(fast) {
         const depth = Math.max(0, -feet.y) / toWorld(player.deepest);
-        const back = keys.has('KeyS') && !keys.has('KeyW') && firstPerson;
+        const back = keys.has('KeyS') && !keys.has('KeyW') &&
+            settings.camera === 'first';
         const step = toWorld(0.5);
         const climb = (heightAt(
             feet.x + direction.x * step,
@@ -292,13 +322,12 @@ export function createExploration(
         if (pressed) direction.normalize();
         direction.multiplyScalar(pressed ? pace(fast) : 0);
 
-        // A body needs time to speed up, and has little control in the air
-        const change = pressed ? player.speedUp : player.slowDown;
+        const rate = pressed ? player.speedUp : player.slowDown;
         velocity.lerp(
-            direction, 1 - Math.exp(-delta * (onGround ? change : 0.8))
+            direction, 1 - Math.exp(-delta * (onGround ? rate : 0.8))
         );
-        const x = feet.x + velocity.x * delta;
-        const z = feet.z + velocity.z * delta;
+        next.set(feet.x + velocity.x * delta, 0, feet.z + velocity.z * delta);
+        const { x, z } = solidTrees.push(next);
         if (canStand(x, z)) {
             feet.x = x;
             feet.z = z;
@@ -313,10 +342,8 @@ export function createExploration(
             fallSpeed = toWorld(player.jumpSpeed);
             onGround = false;
         }
-        // Walk off an edge and you fall
         if (onGround && ground < feet.y - toWorld(0.6)) onGround = false;
         if (onGround) {
-            // Follow bumps softly, but never sink into the ground
             const soft = 1 - Math.exp(-delta * 16);
             feet.y = Math.max(
                 THREE.MathUtils.lerp(feet.y, ground, soft),
@@ -334,7 +361,7 @@ export function createExploration(
         }
     }
 
-    // Move the real body, then put the camera in its eyes or behind it
+
     function follow(delta) {
         body.group.visible = !flying;
         if (flying) return;
@@ -343,7 +370,7 @@ export function createExploration(
         speed.y = 0;
         lastFeet.copy(feet);
         pullBack = THREE.MathUtils.damp(
-            pullBack, firstPerson ? 0 : 1, 9, delta
+            pullBack, settings.camera === 'first' ? 0 : 1, 9, delta
         );
         body.update({
             feet,
@@ -366,7 +393,6 @@ export function createExploration(
             eye.y, behind.height, pullBack
         ));
 
-        // Come closer when a hill is in the way
         let free = distance * pullBack;
         for (let part = 1; part <= 12; part++) {
             const away = distance * pullBack * part / 12;
@@ -417,6 +443,9 @@ export function createExploration(
     }
     return {
         update,
+        startAt,
+        exit,
+        lockMouse,
         dispose,
         get active() {
             return active;

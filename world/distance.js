@@ -1,16 +1,20 @@
-// How far you can see everything / render distance
+import { settings } from './settings.js';
+
+// How far you can see everything / render distance.
+// The numbers live in settings.js, because the player can change them.
 export const distance = {
     // Trees and ferns
-    trees: 1.5,
+    trees: settings.treeDistance,
 
-    // Trees far away 
-    farTrees: 2,
+    // Trees far away
+    farTrees: settings.farTreeDistance,
 
     // Grass and small plants around you
-    grass: 1.5,
-    rocks: 1.5,
+    grass: settings.grassDistance,
+    rocks: settings.rockDistance,
 
-    mountain: 2,
+    // The rough mountain walls, instead of the smooth simple ones
+    mountain: settings.mountainDistance,
 
-    places: 2
+    places: settings.placeDistance
 };

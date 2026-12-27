@@ -6,8 +6,10 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { toWorld } from '../world/scale.js';
+import { cloudsInAir, createClouds } from './clouds.js';
 
 const look = {
+  
     smoothEdges: 4,
     shade: 1.25,
     haze: 0.003,
@@ -16,6 +18,7 @@ const look = {
     cloudShadow: 0.45,
     contactShadow: 0.85,
     sunRays: 0.85,
+
 
     reflections: 0.85,
     exposure: 1.45,
@@ -52,6 +55,7 @@ const position = `
     }
 `;
 
+// Asks the shadow map of the sun if a place is in the light
 const sunlit = `
     uniform highp sampler2DShadow sunMap;
     uniform mat4 toSunMap;
@@ -64,6 +68,8 @@ const sunlit = `
     }
 `;
 
+// Red is soft shade in corners and gaps. Green is sunlight around objects.
+// Blue is a small shadow where things touch. Alpha is sunlight in the air.
 const shadeShader = `
     ${position}
     ${sunlit}
@@ -121,6 +127,7 @@ const shadeShader = `
             vec3 across = abs(left.z) < abs(right.z) ? left : right;
             vec3 along = abs(down.z) < abs(up.z) ? down : up;
             vec3 normal = normalize(cross(across, along));
+            #ifdef CORNER_SHADE
             float reach = away * 0.075;
             for (int i = 0; i < 12; i++) {
                 float part = (float(i) + noise) / 12.0;
@@ -134,12 +141,18 @@ const shadeShader = `
                     (1.0 - smoothstep(reach * 0.4, reach * 1.6, size));
             }
             shade /= 12.0;
+            #endif
+            #ifdef CONTACT_SHADOWS
             if (away < metre * 120.0) {
                 contact = contactShadow(here, normal, away, noise)
                     * (1.0 - smoothstep(60.0, 120.0, away / metre));
             }
+            #endif
         }
         float light = 0.0;
+        float rays = 0.0;
+        #ifdef SUN_RAYS
+        rays = raysInAir(here, noise);
         if (sunOnScreen.z > 0.0) {
             vec2 stride = (sunOnScreen.xy - vUv) / 20.0;
             for (int i = 0; i < 20; i++) {
@@ -151,9 +164,8 @@ const shadeShader = `
             }
             light /= 15.0;
         }
-        gl_FragColor = vec4(
-            shade, light, contact, raysInAir(here, noise)
-        );
+        #endif
+        gl_FragColor = vec4(shade, light, contact, rays);
     }
 `;
 
@@ -182,6 +194,7 @@ const airShader = `
     uniform sampler2D waves;
     uniform float reflections;
     uniform float metres;
+    ${cloudsInAir}
 
     // The shadow of the player's body
     float bodyShadow(vec3 here) {
@@ -214,6 +227,9 @@ const airShader = `
 
     // Clouds drift with the wind and block the sun
     float cloudAt(vec3 place) {
+        if (cloudsOn > 0.5) {
+            return cloudShadowAt(place) * smoothstep(0.05, 0.35, sun.y);
+        }
         vec2 p = place.xz - sun.xz / max(sun.y, 0.2) * place.y;
         p = p * 0.21 + time * vec2(0.0058, 0.0034);
         float cloud =
@@ -285,7 +301,7 @@ const airShader = `
             }
             before = t;
         }
-        return vec4(0.0);
+        return cloudMirror(way);
     }
     vec3 addReflection(vec3 color, vec3 here, float water, vec3 direction) {
         vec2 m = (eye + turn * here).xz * metres;
@@ -325,6 +341,7 @@ const airShader = `
         float total = 0.0;
 
         // Blur the shade without crossing the edge of an object
+        #ifdef SOFT_SHADE
         vec2 middle = floor(vUv / pixel - 0.5);
         for (int x = -1; x < 3; x++) {
             for (int y = -1; y < 3; y++) {
@@ -336,12 +353,15 @@ const airShader = `
             }
         }
         soft /= total;
+        #endif
         vec3 direction = normalize(turn * here);
         float towardSun = max(dot(direction, sun), 0.0);
         float water = 1.0 - pixelColour.a;
+        #ifdef REFLECTIONS
         if (!isSky && water > 0.02 && reflections > 0.0) {
             color = addReflection(color, here, water, direction);
         }
+        #endif
         if (!isSky) {
             float open = clamp(1.0 - soft.r * 3.2 * shadeStrength, 0.12, 1.0);
             color *= pow(vec3(open), vec3(1.0, 1.04, 1.1));
@@ -349,11 +369,14 @@ const airShader = `
             color *= 1.0 - block * vec3(0.8, 0.75, 0.66);
 
             // Shade from a cloud is a little blue, because the sky lights it
+            #ifdef CLOUD_SHADOWS
             float cloud = cloudAt(eye + turn * here) * cloudShadow
                 * (1.0 - smoothstep(20.0, 60.0, away));
             color *= 1.0 - cloud * vec3(1.0, 0.94, 0.84);
+            #endif
 
             // Air is thick near the sea and thin on the mountain
+            #ifdef HAZE
             float bottom = max(eye.y, 0.0) / hazeHeight;
             float rise = direction.y * away / hazeHeight;
             float thickness = abs(rise) < 0.001
@@ -375,7 +398,11 @@ const airShader = `
             horizon = min(horizon, vec3(1.3)) * 0.8;
             horizon += sunlight * pow(towardSun, 8.0) * 0.25;
             color = color * through + horizon * (1.0 - through);
+            #endif
         }
+        vec4 cloud = cloudsAt(vUv);
+        color = color * (1.0 - cloud.a) + cloud.rgb;
+        soft.g *= 1.0 - cloud.a * 0.8;
         float glow = pow(towardSun, 10.0) * 0.5 + pow(towardSun, 90.0);
         color += sunlight * soft.g * glow * sunGlow;
 
@@ -457,18 +484,41 @@ function createAirPass(scene, camera) {
         depthTest: false,
         depthWrite: false
     });
+    const clouds = createClouds(scene, air.uniforms);
+    pass.setClouds = clouds.setLevel;
     const quad = new FullScreenQuad();
     const point = new THREE.Vector3();
+    let softShade = true;
+
+    pass.setFeatures = (features) => {
+        const words = {};
+        for (const [name, wanted] of Object.entries(features)) {
+            if (wanted) words[name] = '';
+        }
+        softShade = features.CORNER_SHADE ||
+            features.CONTACT_SHADOWS || features.SUN_RAYS;
+        if (softShade) words.SOFT_SHADE = '';
+        for (const material of [shade, air]) {
+            material.defines = words;
+            material.needsUpdate = true;
+        }
+    };
+
+    pass.setSmoothEdges = (samples) => {
+        world.samples = samples;
+        world.dispose();
+    };
     pass.setSize = (width, height) => {
         world.setSize(width, height);
         const w = Math.ceil(width / 2);
         const h = Math.ceil(height / 2);
         small.setSize(w, h);
         shared.pixel.value.set(1 / w, 1 / h);
+        clouds.setSize(width, height);
     };
     pass.render = (renderer, writeBuffer) => {
         air.uniforms.toBodyMap.value.copy(
-            player.visible
+            player.visible && light.castShadow
                 ? player.userData.drawShadow(renderer, light.position, camera)
                 : nowhere
         );
@@ -485,7 +535,8 @@ function createAirPass(scene, camera) {
         sun.value.copy(light.position).normalize();
         air.uniforms.time.value = performance.now() / 1000;
         sunlight.value.copy(light.color).multiplyScalar(light.intensity);
-        const { map, matrix } = closeLight.shadow;
+        const { matrix } = closeLight.shadow;
+        const map = closeLight.castShadow ? closeLight.shadow.map : null;
         shared.sunMap.value = map ? map.depthTexture : empty;
         shared.toSunMap.value.copy(map ? matrix : nowhere)
             .multiply(camera.matrixWorld);
@@ -498,9 +549,12 @@ function createAirPass(scene, camera) {
             point.y / -point.z / shared.lens.value.y * 0.5 + 0.5,
             ahead ? 1 : 0
         );
-        quad.material = shade;
-        renderer.setRenderTarget(small);
-        quad.render(renderer);
+        if (softShade) {
+            quad.material = shade;
+            renderer.setRenderTarget(small);
+            quad.render(renderer);
+        }
+        clouds.render(renderer, quad);
         air.uniforms.tDiffuse.value = world.texture;
         quad.material = air;
         renderer.setRenderTarget(pass.renderToScreen ? null : writeBuffer);
@@ -509,6 +563,7 @@ function createAirPass(scene, camera) {
     pass.dispose = () => {
         world.dispose();
         small.dispose();
+        clouds.dispose();
         shade.dispose();
         air.dispose();
         quad.dispose();
@@ -567,7 +622,7 @@ const gradingShader = {
 };
 
 export function createEffects(renderer, scene, camera) {
-    // AgX keeps bright colours natural, like film
+    // AgX keeps bright colours natural
     renderer.toneMapping = THREE.AgXToneMapping;
     const target = new THREE.WebGLRenderTarget(1, 1, {
         type: THREE.HalfFloatType,
@@ -598,6 +653,7 @@ export function createEffects(renderer, scene, camera) {
     }
 
     function render() {
+        // The air pass draws better haze than the simple fog
         const { density } = scene.fog;
         scene.fog.density = 0;
         composer.render();
@@ -624,6 +680,9 @@ export function createEffects(renderer, scene, camera) {
         grading.enabled = enabled;
     }
 
+    // Used by the settings menu, see rendering/quality.js
+    const { setFeatures, setSmoothEdges } = air;
+
     function dispose() {
         for (const pass of composer.passes) {
             pass.dispose();
@@ -636,6 +695,9 @@ export function createEffects(renderer, scene, camera) {
         setBloom,
         setAntialiasing,
         setGrading,
+        setFeatures,
+        setSmoothEdges,
+        setClouds: air.setClouds,
         dispose
     };
 }

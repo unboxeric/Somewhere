@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 
+// White heaps of cloud above the sea, like on a warm trade wind day
 const cumulus = `
     float heap(vec2 q, vec2 size, vec2 seed, float level) {
         vec2 p = q / size.y * 1.15 + seed;
@@ -207,15 +208,16 @@ export function createSky(scene, renderer) {
         .replace(
             '// Volumetric Cloud Slab',
             nightSky + `
+            #ifdef CLOUDS
             addClouds(texColor, direction, cloudGlow, 34.0, 0.035, 0.05, 0.8, 1.0);
             addClouds(texColor, direction, cloudGlow, 17.0, 0.07, 0.12, 0.6, 2.0);
             addClouds(texColor, direction, cloudGlow, 9.0, 0.22, 0.2, 0.55, 3.0);
             addClouds(texColor, direction, cloudGlow, 6.0, 0.55, 0.26, 0.5, 4.0);
+            #endif
             `
         )
         .replace('void main() {', cumulus + '\nvoid main() {')
         .replace(
-            // Rounder puffs. The original ridges look like cracked paint.
             'float billow = ( 0.66 * abs( n5 ) + 0.34 * abs( n6 ) - 0.46 ) * 1.45;',
             `
             float billow = 0.3 * n5 + 0.25 * n6
@@ -256,6 +258,7 @@ export function createSky(scene, renderer) {
     uniforms.cloudElevation.value = 0.6;
     uniforms.cloudScale.value = 0.0002;
     uniforms.cloudSpeed.value = 0.00002;
+    setClouds(true);
     scene.add(sky);
     const skyScene = new THREE.Scene();
     const generator = new THREE.PMREMGenerator(renderer);
@@ -265,7 +268,6 @@ export function createSky(scene, renderer) {
         const parent = sky.parent;
         const previous = environmentMap;
         skyScene.add(sky);
-
         uniforms.showSunDisc.value = 0;
         environmentMap = generator.fromScene(
             skyScene,
@@ -292,6 +294,12 @@ export function createSky(scene, renderer) {
         uniforms.time.value = time;
     }
 
+    function setClouds(enabled) {
+        sky.material.defines = enabled ? { CLOUDS: '' } : {};
+        sky.material.needsUpdate = true;
+        uniforms.cloudCoverage.value = enabled ? 0.16 : 0;
+    }
+
     function dispose() {
         scene.remove(sky);
         scene.environment = null;
@@ -305,6 +313,7 @@ export function createSky(scene, renderer) {
         setTime,
         photograph,
         update,
+        setClouds,
         dispose
     };
 }

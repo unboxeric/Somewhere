@@ -47,5 +47,5 @@ export function createHints() {
         window.removeEventListener('chest', onChest);
         line.remove();
     }
-    return { update, hide, dispose };
+    return { say, update, hide, dispose };
 }

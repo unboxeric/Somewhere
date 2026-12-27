@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { toWorld } from '../world/scale.js';
 
-
+// The island shadow map has one pixel for every seven metres. A second
+// map follows the player and gives nearby trees sharp shadows. Both
+// belong to the same sun, so the shader multiplies them together.
 THREE.ShaderChunk.lights_fragment_begin =
     THREE.ShaderChunk.lights_fragment_begin.replace(
         /(getDirectionalLightInfo\( directionalLight, directLight \);)/,
@@ -49,6 +51,7 @@ export function createLighting(scene, renderer, sunPosition) {
     shadow.normalBias = 0.012;
     shadow.radius = 1.5;
 
+    // Sharp shadows around the player. This light adds no brightness.
     const closeSun = new THREE.DirectionalLight(0xffffff, 0);
     closeSun.castShadow = true;
     scene.add(closeSun);
@@ -90,12 +93,18 @@ export function createLighting(scene, renderer, sunPosition) {
     const step = reach * 2 / 2048 * 8;
     const player = new THREE.Vector3();
 
+    // Drawing the shadows again is slow, so only do it every few metres
     function followCamera(position) {
+        if (player.distanceTo(position) < toWorld(4)) return;
         player.copy(position);
+        placeCloseSun();
+    }
+
+    function placeCloseSun() {
         closeSun.target.position.set(
-            Math.round(position.x / step) * step,
-            Math.round(position.y / step) * step,
-            Math.round(position.z / step) * step
+            Math.round(player.x / step) * step,
+            Math.round(player.y / step) * step,
+            Math.round(player.z / step) * step
         );
         closeSun.position
             .copy(direction)
@@ -105,6 +114,8 @@ export function createLighting(scene, renderer, sunPosition) {
         renderer.shadowMap.needsUpdate = true;
     }
 
+    // Shadows and light must always come from the same place, so both
+    // move together in small steps of a third of a degree.
     const smallestTurn = Math.cos(THREE.MathUtils.degToRad(0.33));
 
     function setSun(newDirection, color, intensity) {
@@ -113,7 +124,21 @@ export function createLighting(scene, renderer, sunPosition) {
         if (direction.dot(newDirection) > smallestTurn) return;
         direction.copy(newDirection);
         sun.position.copy(direction).multiplyScalar(100);
-        followCamera(player);
+        placeCloseSun();
+        refreshShadows();
+    }
+
+    const shadowSizes = { off: 0, low: 1024, high: 2048, ultra: 4096 };
+
+    function setShadows(quality) {
+        const pixels = shadowSizes[quality];
+        for (const light of [sun, closeSun]) {
+            light.castShadow = pixels > 0;
+            if (!pixels || light.shadow.mapSize.x === pixels) continue;
+            light.shadow.mapSize.set(pixels, pixels);
+            light.shadow.map?.dispose();
+            light.shadow.map = null;
+        }
         refreshShadows();
     }
 
@@ -137,6 +162,7 @@ export function createLighting(scene, renderer, sunPosition) {
         refreshShadows,
         followCamera,
         setSun,
+        setShadows,
         setExposure,
         dispose
     };

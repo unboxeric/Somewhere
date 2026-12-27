@@ -1,11 +1,19 @@
 import * as THREE from 'three';
 import Stats from 'stats.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
 import { createSky } from './rendering/sky.js';
 import { createLighting } from './rendering/lighting.js';
 import { createEffects } from './rendering/effects.js';
 import { clock, createDaytime } from './rendering/daytime.js';
 import { createTiming } from './rendering/timing.js';
+import { createQuality } from './rendering/quality.js';
+
+import { createMenu } from './menu/menu.js';
+import { createMenuView } from './menu/view.js';
+import { design } from './menu/design.js';
+import { change, settings } from './world/settings.js';
+
 import { createTerrain } from './world/terrain.js';
 import { createOcean } from './world/ocean.js';
 import { createGround } from './world/ground.js';
@@ -17,42 +25,56 @@ import { createCanopy } from './world/canopy.js';
 import { createPlaces } from './world/places.js';
 import { createExploration } from './world/exploration.js';
 import { createTreeData } from './world/treeData.js';
+import { createSolidTrees } from './world/solidTrees.js';
+
 import {
     createDetailTexture,
     createTerrainMaterial
 } from './world/materials.js';
 
+// The menu also shows how far the world has loaded
+const menu = createMenu();
 const scene = new THREE.Scene();
+
 const camera = new THREE.PerspectiveCamera(
     52,
     window.innerWidth / window.innerHeight,
     0.5,
     1400
 );
+
 const renderer = new THREE.WebGLRenderer({
     canvas: document.querySelector('#game'),
     powerPreference: 'high-performance',
     antialias: false
 });
+
 let pixelRatio = 1.5;
+
 renderer.setPixelRatio(
     Math.min(window.devicePixelRatio, pixelRatio)
 );
+
 renderer.setSize(
     window.innerWidth,
     window.innerHeight
 );
+
 renderer.info.autoReset = false;
 
 // Camera controls
+
 const controls = new OrbitControls(
     camera,
     renderer.domElement
 );
+
 controls.enableDamping = true;
 controls.dampingFactor = 0.05;
+
 controls.minDistance = 0.025;
 controls.maxDistance = 120;
+
 controls.maxPolarAngle = Math.PI * 0.46;
 controls.screenSpacePanning = false;
 
@@ -61,28 +83,29 @@ function setView(x, y, z, targetY, targetZ) {
     controls.target.set(1, targetY, targetZ);
     controls.update();
 }
+
 setView(36, 36, 43, 0, -1);
 
 // Performance counter
+
 const stats = new Stats();
+
 stats.showPanel(0);
+stats.dom.style.left = 'auto';
+stats.dom.style.right = '0';
+stats.dom.style.display = 'none';
+
 document.body.appendChild(stats.dom);
 
-// Loading messages
+// Messages for developers
+
 const message = document.createElement('div');
-message.style.cssText = `
-    position: fixed;
-    bottom: 16px;
-    left: 16px;
-    padding: 10px 14px;
-    background: #10212bdd;
-    color: white;
-    font: 14px system-ui;
-    border-radius: 8px;
-    pointer-events: none;
-`;
+
+message.className = 'message';
+message.hidden = true;
+
 document.body.appendChild(message);
-message.textContent = 'Loading island...';
+
 let benchmark = null;
 
 function measurePerformance(time) {
@@ -114,16 +137,19 @@ function measurePerformance(time) {
     benchmark = null;
 }
 
+const mountain = new THREE.Vector3(3.4, 0, -4.5);
+
 // Load the world
+
 async function start() {
-    message.textContent = 'Creating sky and lighting...';
+    await menu.step('sky');
     const sky = createSky(scene, renderer);
     const lighting = createLighting(
         scene,
         renderer,
         sky.sunPosition
     );
-    message.textContent = 'Generating terrain...';
+    await menu.step('terrain');
     const [island, material] = await Promise.all([
         createTerrain(),
         createTerrainMaterial()
@@ -142,7 +168,7 @@ async function start() {
     terrain.receiveShadow = true;
 
     // Ocean
-    message.textContent = 'Creating ocean...';
+    await menu.step('ocean');
     const detail = createDetailTexture();
     const ocean = createOcean(
         waterDistance,
@@ -160,7 +186,7 @@ async function start() {
     );
 
     // Shared vegetation data
-    message.textContent = 'Generating vegetation...';
+    await menu.step('plants');
     const ground = createGround(geometry);
     const places = createPlaces(ground);
     const treeData = createTreeData(ground);
@@ -171,12 +197,14 @@ async function start() {
     );
 
     // Detailed trees and ferns
-    message.textContent = 'Loading forest models...';
+    await menu.step('trees');
     const detailedForest = await createForest(
         treeData,
         impostors
     );
     const grass = createGrass(ground);
+
+    await menu.step('rocks');
 
     // Beach rocks made in Blender, and rocks for the wild land
     const rocks = await createRocks(ground);
@@ -198,7 +226,8 @@ async function start() {
         renderer,
         terrain,
         places,
-        rocks
+        rocks,
+        createSolidTrees(treeData)
     );
     let previousTime = performance.now();
 
@@ -209,13 +238,6 @@ async function start() {
         camera
     );
     let useEffects = true;
-    let bloom = false;
-    let grading = true;
-    let smoothing = true;
-    let canopyEnabled = true;
-    effects.setBloom(bloom);
-    effects.setGrading(grading);
-    effects.setAntialiasing(smoothing);
 
     function resize() {
         camera.aspect =
@@ -225,7 +247,7 @@ async function start() {
             Math.min(
                 window.devicePixelRatio,
                 pixelRatio
-            )
+            ) * settings.resolution
         );
         renderer.setSize(
             window.innerWidth,
@@ -233,8 +255,44 @@ async function start() {
         );
         effects.resize();
     }
-    resize();
     window.addEventListener('resize', resize);
+    const quality = createQuality({
+        camera, effects, lighting, sky, daytime, canopy, grass, stats, resize
+    });
+    const startHour = clock.hour;
+
+    function setHour(hour) {
+        clock.hour = hour;
+        daytime.skip(0);
+    }
+
+    // What the words in the menu do
+    const actions = {
+        lockMouse: exploration.lockMouse,
+        start() {
+            setView(36, 36, 43, 0, -1);
+            setHour(startHour);
+            quality.useFieldOfView();
+            exploration.startAt(design.start);
+        },
+        resume() {
+            if (exploration.active) exploration.lockMouse();
+        },
+        leave() {
+            if (exploration.active) exploration.exit();
+            setHour(design.view.hour);
+            message.hidden = true;
+        }
+    };
+    const menuView = createMenuView(camera);
+
+    // The browser gives the mouse back when the player presses Esc
+    let hadMouse = false;
+    document.addEventListener('pointerlockchange', () => {
+        const hasMouse = document.pointerLockElement !== null;
+        if (hadMouse && !hasMouse && exploration.active) menu.pause();
+        hadMouse = hasMouse;
+    });
 
     // Developer controls
     window.addEventListener('keydown', (event) => {
@@ -264,16 +322,13 @@ async function start() {
                 useEffects = !useEffects;
                 break;
             case 'KeyL':
-                bloom = !bloom;
-                effects.setBloom(bloom);
+                change('bloom', !settings.bloom);
                 break;
             case 'KeyG':
-                grading = !grading;
-                effects.setGrading(grading);
+                change('grading', !settings.grading);
                 break;
             case 'KeyM':
-                smoothing = !smoothing;
-                effects.setAntialiasing(smoothing);
+                change('edgeFilter', !settings.edgeFilter);
                 break;
             case 'KeyT':
                 impostors.group.visible =
@@ -285,10 +340,7 @@ async function start() {
                 );
                 break;
             case 'KeyH':
-                canopyEnabled = !canopyEnabled;
-                canopy.setStrength(
-                    canopyEnabled ? 0.85 : 0
-                );
+                change('canopyShade', !settings.canopyShade);
                 break;
             case 'KeyQ':
                 pixelRatio =
@@ -305,16 +357,13 @@ async function start() {
                 message.textContent = daytime.label();
                 return;
             case 'KeyN':
-                clock.paused = !clock.paused;
+                change('timeMoves', !settings.timeMoves);
                 benchmark = null;
                 message.hidden = false;
                 message.textContent = daytime.label();
                 return;
             case 'KeyF':
-                stats.dom.style.display =
-                    stats.dom.style.display === 'none'
-                        ? 'block'
-                        : 'none';
+                change('showFps', !settings.showFps);
                 return;
             case 'KeyB':
                 benchmark = {
@@ -329,6 +378,7 @@ async function start() {
             case 'Escape':
                 benchmark = null;
                 message.hidden = true;
+                menu.pause();
                 return;
             default:
                 return;
@@ -336,9 +386,9 @@ async function start() {
         benchmark = null;
         message.hidden = false;
         const active = [
-            bloom && 'Bloom',
-            grading && 'Colour',
-            smoothing && 'SMAA'
+            settings.bloom && 'Bloom',
+            settings.grading && 'Colour',
+            settings.edgeFilter && 'SMAA'
         ];
         const label = useEffects
             ? active.filter(Boolean).join(' + ') || 'Output only'
@@ -346,7 +396,6 @@ async function start() {
         message.textContent =
             `${label} · Pixel ratio ${renderer.getPixelRatio()}`;
     });
-    message.hidden = true;
     console.log('World loaded');
     console.table({
         'Tree records': treeData.length,
@@ -366,15 +415,18 @@ async function start() {
         previousTime = time;
         if (exploration.active) {
             exploration.update(delta);
+        } else if (menu.atTitle) {
+            menuView.update(delta);
         } else {
             controls.update();
         }
 
         // Adjust depth precision
-        const cameraDistance = exploration.active
-            ? 0.1
-            : controls.getDistance();
-        const near = exploration.active
+        const orbiting = !exploration.active && !menu.atTitle;
+        const cameraDistance = orbiting
+            ? controls.getDistance()
+            : camera.position.distanceTo(mountain);
+        const near = !orbiting
             ? 0.001
             : THREE.MathUtils.clamp(
                 cameraDistance * 0.025,
@@ -387,7 +439,7 @@ async function start() {
         }
         const seconds = time / 1000;
         sky.update(seconds);
-        daytime.update(delta);
+        if (!menu.open) daytime.update(delta);
         ocean.material.uniforms.time.value = seconds;
 
         // Vegetation
@@ -396,7 +448,7 @@ async function start() {
         );
         places.update(camera, delta, night);
         impostors.update(camera);
-        grass.update(camera);
+        if (settings.grass) grass.update(camera);
         detailedForest.setTime(seconds);
         if (detailedForest.forest.visible) {
             detailedForest.update(camera);
@@ -426,13 +478,14 @@ async function start() {
             renderer.render(scene, camera);
         }
         measurePerformance(time);
+        menu.countPicture();
         stats.end();
     });
+    menu.ready(actions);
+    if (menu.atTitle) setHour(design.view.hour);
 }
 
 start().catch(error => {
     console.error('Failed to load world:', error);
-    message.hidden = false;
-    message.textContent =
-        error.message || 'Could not load the island';
+    menu.fail(error.message || 'Could not load the island');
 });

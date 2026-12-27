@@ -5,6 +5,7 @@ export function createCanopy(treeData, material) {
     const resolution = 2048;
     const cover = new Float32Array(resolution * resolution);
 
+    // Darken the ground under every tree
     for (const tree of treeData) {
         const px = (tree.x / worldSize + 0.5) * resolution;
         const py = (tree.z / worldSize + 0.5) * resolution;
@@ -24,6 +25,7 @@ export function createCanopy(treeData, material) {
                 if (away >= 1) continue;
                 const i = y * resolution + x;
 
+                // Overlapping crowns get darker, but never fully black
                 cover[i] +=
                     (1 - cover[i]) * strength * (1 - away * away);
             }
@@ -70,21 +72,7 @@ export function createCanopy(treeData, material) {
         shader.fragmentShader = shader.fragmentShader.replace(
             'diffuseColor.rgb *= ground;',
             `
-            vec2 canopyUV =
-                terrainPosition.xz / canopySize + 0.5;
-            float canopyLight = texture2D(
-                canopyMap,
-                canopyUV
-            ).r;
-            float cover = 1.0 - canopyLight;
-            cover *= canopyStrength;
-
             // Up close you see dark, damp soil between the plants
-            float nearby = 1.0 - smoothstep(
-                0.15,
-                0.5,
-                length(vViewPosition)
-            );
             float soil = 1.0 - smoothstep(
                 0.02,
                 0.14,
@@ -96,7 +84,22 @@ export function createCanopy(treeData, material) {
                 soil * (mixAmount.x + mixAmount.w)
             );
 
+            #ifdef CANOPY_SHADE
+            vec2 canopyUV =
+                terrainPosition.xz / canopySize + 0.5;
+            float canopyLight = texture2D(
+                canopyMap,
+                canopyUV
+            ).r;
+            float cover = 1.0 - canopyLight;
+            cover *= canopyStrength;
+
             // Nearby trees already cast real shadows
+            float nearby = 1.0 - smoothstep(
+                0.15,
+                0.5,
+                length(vViewPosition)
+            );
             cover *= 1.0 - nearby * 0.7;
             vec3 forestTint = vec3(
                 0.68,
@@ -109,15 +112,20 @@ export function createCanopy(treeData, material) {
                 cover
             );
             ground *= 1.0 - cover * 0.65;
+            #endif
             diffuseColor.rgb *= ground;
             `
         );
     };
     material.customProgramCacheKey = () =>
-        'island-terrain-canopy-v4';
-    material.needsUpdate = true;
+        'island-terrain-canopy-v5';
+    setStrength(canopyStrength.value);
 
+    // 0 removes the shade from the shader, so it costs nothing
     function setStrength(value) {
+        if (value > 0) material.defines.CANOPY_SHADE = '';
+        else delete material.defines.CANOPY_SHADE;
+        material.needsUpdate = true;
         canopyStrength.value = THREE.MathUtils.clamp(
             value,
             0,
