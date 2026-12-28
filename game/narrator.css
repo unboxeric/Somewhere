@@ -1,0 +1,47 @@
+.narrator {
+    position: fixed;
+    right: 4vw;
+    bottom: 13vh;
+    z-index: 32;
+    width: min(26em, 60vw);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.35em;
+    pointer-events: none;
+    color: #fff4e3;
+    font: 400 clamp(17px, 2.7vh, 42px) / 1.35 'American Typewriter',
+        'Courier Prime', 'Courier New', monospace;
+    text-align: right;
+    text-shadow: 0 0 0.5em rgb(6 23 30 / 0.9), 0 0.06em 0.12em rgb(6 23 30 / 0.8);
+}
+
+.narrator .line { margin: 0; transition: opacity 0.8s, transform 0.8s; }
+.narrator .gone { opacity: 0; transform: translateY(-0.4em); }
+.narrator .word { display: inline-block; white-space: nowrap; }
+.narrator .word span { display: inline-block; position: relative; opacity: 0; }
+.narrator .word .typed { opacity: 1; }
+
+.narrator .now::after {
+    content: '';
+    position: absolute;
+    left: 105%;
+    top: 0.2em;
+    width: 0.09em;
+    height: 1em;
+    background: #ffb978;
+}
+
+.narrator .wiggle {
+    color: #ffb978;
+    animation: wiggle 0.9s calc(var(--number) * -0.13s) ease-in-out infinite;
+}
+
+@keyframes wiggle {
+    0%, 100% { transform: translateY(-0.07em) rotate(-4deg); }
+    50% { transform: translateY(0.07em) rotate(4deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .narrator .wiggle { animation: none; }
+}

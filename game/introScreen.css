@@ -1,0 +1,49 @@
+.intro {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    pointer-events: none;
+    --lids: 0;
+    --bars: 0;
+    --blur: 0;
+}
+.intro[hidden], .intro canvas[hidden] { display: none; }
+.intro > * { position: absolute; inset: 0; }
+.intro canvas { width: 100%; height: 100%; }
+
+.intro-flash {
+    position: fixed;
+    inset: 0;
+    z-index: 29;
+    pointer-events: none;
+    background: rgb(128 134 146);
+    mix-blend-mode: color-dodge;
+}
+.intro-flash[hidden] { display: none; }
+
+.intro .lids {
+    background: radial-gradient(
+        ellipse 105% calc(var(--lids) * 92%) at 50% 52%,
+        transparent 38%, rgb(3 8 12 / 0.9) 74%, rgb(3 8 12) 92%
+    );
+    backdrop-filter: blur(calc(var(--blur) * 1vh));
+}
+
+.intro .bars::before, .intro .bars::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: calc(var(--bars) * 9vh);
+    background: rgb(3 8 12);
+}
+.intro .bars::before { top: 0; }
+.intro .bars::after { bottom: 0; }
+
+.intro .skip {
+    inset: auto auto 2.6vh 4vw;
+    color: #cfdad8;
+    opacity: 0.7;
+    font: 400 clamp(13px, 1.8vh, 26px) 'American Typewriter',
+        'Courier Prime', 'Courier New', monospace;
+}
