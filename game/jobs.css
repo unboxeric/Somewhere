@@ -1,0 +1,46 @@
+.work header .meter { flex: 1; max-width: 12em; margin-left: auto; }
+.work header .number { font-size: 1.25em; }
+.work .side:last-child > header { padding-right: 2.6em; }
+.parts { flex: 1; min-height: 0; margin: 0.4em -0.6em 0; padding: 0.2em 0.6em; }
+.part { display: grid; grid-template-columns: 1fr 8em 4.6em; align-items: center; gap: 0.8em; width: 100%; min-height: 2.1em; padding: 0 0.7em; border: 0; border-bottom: 0.08em solid rgb(120 84 34 / 0.28); background: none; color: var(--ink); font: inherit; font-size: 1.08em; text-align: left; cursor: pointer; }
+.part .meter { height: 0.75em; }
+.part .number { text-align: right; }
+.part:not(:disabled):hover { background: rgb(242 140 62 / 0.18); }
+.part[aria-pressed='true'] { background: var(--peach); border-radius: 0.5em; }
+.part:disabled { color: #7c6c4a; cursor: default; }
+.part > .icon { grid-column: 3; justify-self: end; width: 1.3em; height: 1.3em; opacity: 0.6; }
+
+.jobs { flex: 1; min-height: 0; margin: 0.4em -0.8em 0; padding: 0.3em 0.8em 1em; }
+.job { position: relative; border-bottom: 0.08em solid rgb(120 84 34 / 0.3); animation: arrive 0.3s calc(var(--i, 0) * 0.035s) both; }
+.jobs.still .job { animation: none; }
+@keyframes arrive { from { opacity: 0; transform: translateY(0.7em); } }
+.job .top { display: grid; grid-template-columns: 2.9em 1fr auto; align-items: center; gap: 0.8em; width: 100%; padding: 0.5em 0.4em; border: 0; border-radius: 0.5em; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.job .top > .icon { width: 2.9em; height: 2.9em; }
+.job .top > .icon:last-child { width: 1.9em; height: 1.9em; }
+.job .name { font: 400 1.25em/1.2 var(--play); }
+.job .name small { display: block; font: 400 0.8em/1.3 var(--text-font); color: var(--faint); }
+.job .top:not(:disabled):hover > .icon:first-child { transform: rotate(-6deg) scale(1.08); }
+.job .top > .icon:first-child { transition: transform 0.18s; }
+.job .top:disabled { cursor: default; opacity: 0.62; }
+.job.opened { margin: 0.4em 0 0.8em; border: 0; border-radius: 0.6em; background: rgb(255 250 238 / 0.75); }
+.job.tracked { box-shadow: inset 0.4em 0 0 var(--orange); }
+.job.tracked .top { padding-left: 0.9em; }
+.job.done .name { color: var(--faint); }
+.progress { display: flex; align-items: center; gap: 0.8em; padding: 0 0.9em 0.3em; }
+.progress .meter { flex: 1; }
+.progress .number { color: var(--go); font-size: 1.1em; }
+.more { padding: 0.8em 1.2em 1em; }
+.more .note { margin: 0.4em 0 0.6em; padding: 1.2em 1.1em 0.8em; }
+.more .buttons { align-items: center; margin-top: 0.2em; }
+.jobs .none { display: flex; align-items: center; gap: 0.8em; padding: 2em 0.4em; font-size: 1.15em; color: var(--faint); }
+.jobs .none .icon { width: 3em; height: 3em; }
+
+.choice { margin-bottom: 1em; padding: 0.9em 1em 1.1em; border: 0.16em dashed var(--orange); border-radius: 0.8em; background: var(--bright); }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9em; margin-top: 0.7em; }
+.gift { display: grid; justify-items: center; gap: 0.3em; padding: 0.9em 0.7em; border: 0.13em solid var(--ink); border-radius: 0.8em 0.6em 0.9em 0.65em; background: #ffe2c2; color: var(--ink); font: inherit; cursor: pointer; transition: transform 0.18s; }
+.gift:is(:hover, :focus-visible) { transform: translateY(-0.25em) rotate(-1deg); }
+.gift > .icon { width: 4.4em; height: 4.4em; }
+
+.gift { font-size: 1.05em; }
+.jobs > h3 { margin: 0.5em 0 0.1em; font-size: 1.3em; color: var(--go); }
+.jobs > h3:first-child { margin-top: 0; }

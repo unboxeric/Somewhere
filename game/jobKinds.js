@@ -5,9 +5,6 @@ import { itemOf } from './inventory.js';
 import { areas, spots, words } from './jobList.js';
 import { amountOf } from './rewards.js';
 
-// How every kind of job is measured. The kinds are explained in jobList.js.
-// state is what the save keeps for one job:
-// { from, now, hits, time }: now goes up to job.total
 const counted = ['cut', 'eat', 'buy', 'open'];
 const ways = ['walk', 'run', 'sail'];
 const timed = ['watch', 'look', 'stay'];
@@ -18,7 +15,6 @@ const units = { m: [...ways, 'climb'], s: timed };
 export const inHours = ([from, to], hour) => from <= to
     ? hour >= from && hour <= to : hour >= from || hour <= to;
 
-// A place is a name from spots or mapPlaces.js, 'box', or [x, z, metres]
 export function placeOf(name, area, metres = 10) {
     if (name === 'box') name = areas.find((item) => item.name === area).box;
     const [x, z, radius = metres] = Array.isArray(name) ? name : spots[name] ?? [];
@@ -28,7 +24,6 @@ export function placeOf(name, area, metres = 10) {
     return { x: place.x, z: place.z, radius: Math.max(place.open * 0.6 || 0, metres) };
 }
 
-// Everything the engine must know about a job, from the words in jobList.js
 export function readGoal(job, area) {
     const kind = names.find((name) => job[name] !== undefined);
     const goal = job[kind];
@@ -61,7 +56,6 @@ export function createJobKinds(game, onLate) {
     const open = (job) => !job.hours || inHours(job.hours, clock.hour);
     const isNear = ({ places: [place] }) => !place || metresTo(place) < place.radius;
 
-    // The middle of the picture. angle is in degrees
     function sees(x, y, z, angle) {
         if (!game.spyglass.isOn) return false;
         const e = camera.matrixWorld.elements;
@@ -72,7 +66,6 @@ export function createJobKinds(game, onLate) {
         return ahead > Math.hypot(dx, dy, dz) * Math.cos(angle * Math.PI / 180);
     }
 
-    // Is one of these animals near, or in the spyglass?
     function findsAnimal({ watch, near = 14, glass }) {
         for (const { kind, animals: group } of animals.homes) {
             if (kind !== animalKinds[watch]) continue;
@@ -127,7 +120,6 @@ export function createJobKinds(game, onLate) {
         }
     }
 
-    // The place that is next and nearest, or null
     function whereIs(job, state) {
         let best = null;
         job.places.forEach((place, i) => {
@@ -137,19 +129,16 @@ export function createJobKinds(game, onLate) {
         return best;
     }
 
-    // Metres to the thing that E can use now
     function away(job, state) {
         const place = whereIs(job, state);
         if (!place) return Infinity;
         const metres = metresTo(place);
 
-        // Without the things, E at the orange box still opens the box
         if (job.to === 'box' && !has(job, state)) return Infinity;
         if (clicked.includes(job.kind)) {
             return isRiding() === (job.by === 'boat') ? metres - place.radius : Infinity;
         }
 
-        // "Wait for the sunset". "Get out" of the boat is more important
         const waits = job.hours && metres < place.radius && !open(job);
         return waits && !(isRiding() && game.boat?.canLand) ? 2.3 : Infinity;
     }
@@ -158,7 +147,6 @@ export function createJobKinds(game, onLate) {
     const has = (job, { now }) => now > 0
         ? inventory.count(job.parts[now]) > 0 : inventory.has(job.needs);
 
-    // The words for the hours of a job
     const timeOf = (job) => words.times.find(([hour]) => job.hours[0] < hour);
 
     function hint(job, state) {
@@ -174,7 +162,6 @@ export function createJobKinds(game, onLate) {
         return `${words.use}${next}  ${state.now} / ${job.total}`;
     }
 
-    // E: gives back 'bring', 'mend', 'find', 'wait' or 'no'
     function use(job, state) {
         if (job.kind === 'find') {
             state.hits.push(job.places.indexOf(whereIs(job, state)));
@@ -200,7 +187,6 @@ export function createJobKinds(game, onLate) {
         return `${metres > 100 ? Math.round(metres / 10) * 10 : Math.round(metres)} m`;
     }
 
-    // Short words behind the text: '2 / 5', '320 / 800 m', '1 / 3 · 240 m'
     function amount(job, state) {
         const { total, unit } = job;
         const now = Math.min(Math.floor(state.now), total);
