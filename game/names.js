@@ -1,0 +1,40 @@
+export const names = {
+    'The Sandbar': 'The Sandbar',
+    'Gun Island': 'Gun Island',
+    'Empty Village': 'Empty Village',
+    'Jungle Way': 'Jungle Way',
+    'Valley of Giants': 'Valley of Giants',
+    'Radio Ridge': 'Radio Ridge',
+    'White Forest': 'White Forest',
+    'Drowned Resort': 'Drowned Resort',
+    'Lost Airfield': 'Lost Airfield',
+    'Red Coast': 'Red Coast',
+    'Pearl Reef': 'Pearl Reef',
+    'Otemanu': 'Otemanu',
+
+    'Old camp': 'Old camp',
+    'The old guns': 'The old guns',
+    'Watch tower': 'Watch tower',
+    'The village': 'The village',
+    'Camp in the clearing': 'Camp in the clearing',
+    'Turtle stones': 'Turtle stones',
+    'The old marae': 'The old marae',
+    'The high marae': 'The high marae',
+    'Radio tower': 'Radio tower',
+    'Singing stones': 'Singing stones',
+    'Lost airfield': 'Lost airfield',
+    'The red guns': 'The red guns',
+    'Reef lookout': 'Reef lookout',
+    'First camp': 'First camp',
+    'Drowned resort': 'Drowned resort',
+    'Fishing camp': 'Fishing camp',
+    'Bay lookout': 'Bay lookout',
+    'The south guns': 'The south guns',
+
+    'The wreck': 'The wreck',
+    'The house of T.': 'The house of T.',
+    'The great banyan': 'The great banyan',
+    'The old fire place': 'The old fire place'
+};
+
+export const shownName = (name) => names[name] ?? name;
