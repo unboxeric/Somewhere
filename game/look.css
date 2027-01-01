@@ -1,0 +1,51 @@
+.icon > :is(svg, img) { transform: scale(var(--icon-size)); }
+
+.with-book-page .book:not(.box) .half::after,
+.with-book-page .leaf {
+    border: 0 solid transparent;
+    border-image: var(--book-page-picture);
+    background: none;
+    box-shadow: none;
+}
+.with-shop-page .book.box .half::after {
+    border: 0 solid transparent;
+    border-image: var(--shop-page-picture);
+    background: none;
+    box-shadow: none;
+}
+.with-goal-card .goal {
+    border-image: var(--goal-card-picture);
+    background: none;
+    box-shadow: none;
+}
+.with-goal-card .goal::before { display: none; }
+.with-shop-card .card {
+    border-image: var(--shop-card-picture);
+    background: none;
+    box-shadow: none;
+}
+.with-button .pages :is(.press:not(.chip), .about .entry) {
+    border-color: transparent;
+    border-image: var(--button-picture);
+    background: none;
+    box-shadow: none;
+}
+.with-button .pages :is(.press, .entry):disabled { opacity: 0.55; }
+.with-slot :is(.hud, .pages) .slot {
+    border-image: var(--slot-picture);
+}
+.with-slot :is(.hud, .pages) .slot:not(.chosen) { background: none; }
+.with-slot-chosen :is(.hud, .pages) .slot.chosen {
+    border-image: var(--slot-chosen-picture);
+    background: none;
+    box-shadow: none;
+    outline: none;
+}
+.with-slot .slot::before,
+.with-slot-chosen .slot.chosen::before { display: none; }
+
+.with-cursor, .with-cursor * { cursor: var(--cursor-picture) !important; }
+.with-cursor-on-button :is(button, label, input):not(:disabled),
+.with-cursor-on-button :is(button, label):not(:disabled) * {
+    cursor: var(--cursor-on-button-picture) !important;
+}
